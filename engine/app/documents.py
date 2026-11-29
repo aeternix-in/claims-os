@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from . import intake, storage
 from .auth import User, current_user
+from . import versions
 from .db import tx
 
 router = APIRouter(tags=["documents"])
@@ -21,6 +22,7 @@ def _event(c, user: User, case: dict, event: str, payload: dict):
     c.execute("""insert into case_events (hospital_id, case_id, event, from_stage, to_stage, actor_id, actor_role, payload)
                  values (%s,%s,%s,%s,%s,%s,%s,%s)""",
               (user.hospital_id, case["id"], event, case["stage"], case["stage"], user.id, user.role, Jsonb(payload)))
+    versions.record(c, hospital_id=user.hospital_id, case_id=case["id"], reason=event, actor_id=user.id, actor_role=user.role)
 
 
 def _case(c, case_id: str, user: User) -> dict:

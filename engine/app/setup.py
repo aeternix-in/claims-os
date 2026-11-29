@@ -7,6 +7,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, field_validator
 
 from .auth import User, current_user
+from . import versions
 from .db import tx
 
 router = APIRouter(tags=["setup"])
@@ -137,6 +138,7 @@ def patch_details(case_id: str, body: DetailsIn, user: User = Depends(current_us
         c.execute("""insert into case_events (hospital_id, case_id, event, from_stage, to_stage, actor_id, actor_role, payload)
                      values (%s,%s,'details_updated',%s,%s,%s,%s,%s)""",
                   (user.hospital_id, case_id, cs["stage"], cs["stage"], user.id, user.role, Jsonb(sorted(d), dumps=lambda o: __import__('json').dumps(o))))
+        versions.record(c, hospital_id=user.hospital_id, case_id=case_id, reason="details_updated", actor_id=user.id, actor_role=user.role)
         return c.execute("""select cs.treating_doctor, cs.doctor_hpr_id, cs.icd10, cs.provisional_dx, pt.dob as patient_dob,
                                    pt.sex as patient_sex, pt.abha_id as patient_abha, p.product_code, p.member_id, p.relationship,
                                    p.valid_to as policy_valid_to

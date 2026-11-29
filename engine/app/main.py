@@ -17,6 +17,8 @@ from .setup import router as setup_router
 from .ui_store import router as ui_router
 from .ui_files import router as ui_files_router
 from .config import get_settings
+from .gateway import router as gateway_router
+from .versions import router as versions_router
 
 app = FastAPI(title="Aeternix Claims Engine", version="0.1.0")
 app.add_middleware(CORSMiddleware,
@@ -35,6 +37,8 @@ app.include_router(setup_router)
 app.include_router(ui_router)
 app.include_router(ui_files_router)
 app.include_router(nhcx_gateway)
+app.include_router(gateway_router)
+app.include_router(versions_router)
 
 
 @app.get("/health")

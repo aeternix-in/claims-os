@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from . import adjudicate as adj
 from . import drafting as dr
 from .auth import User, current_user
+from . import versions
 from .billing import _context, _f
 from .db import tx
 
@@ -61,6 +62,7 @@ def _log(c, user: User, case_id, event: str, payload: dict):
     st = c.execute("select stage from cases where id=%s", (case_id,)).fetchone()["stage"]
     c.execute("""insert into case_events (hospital_id, case_id, event, from_stage, to_stage, actor_id, actor_role, payload)
                  values (%s,%s,%s,%s,%s,%s,%s,%s)""", (user.hospital_id, case_id, event, st, st, user.id, user.role, Jsonb(payload)))
+    versions.record(c, hospital_id=user.hospital_id, case_id=case_id, reason=event, actor_id=user.id, actor_role=user.role)
 
 
 def _view(q: dict) -> dict:

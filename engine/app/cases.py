@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from . import state_machine as sm
 from .auth import User, current_user
+from . import versions
 from .checks import gate
 from .db import tx
 
@@ -83,6 +84,7 @@ def create_admission(body: NewAdmission, user: User = Depends(current_user)):
                           body.room_category, body.procedure_id, body.doctor_hpr_id, (body.icd10 or "").upper() or None)).fetchone()
         c.execute("""insert into case_events (hospital_id, case_id, event, from_stage, to_stage, actor_id, actor_role)
                      values (%s,%s,'admit',null,'admitted',%s,%s)""", (h, case["id"], user.id, user.role))
+        versions.record(c, hospital_id=h, case_id=case["id"], reason="admit", actor_id=user.id, actor_role=user.role)
     return case
 
 
@@ -149,6 +151,7 @@ def apply(case_id: str, event: str, payload: dict, user: User, note: str | None 
                      actor_role, payload, note) values (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                   (user.hospital_id, case_id, event, p.from_stage, p.to_stage, user.id, user.role,
                    Jsonb(payload), note))
+        versions.record(c, hospital_id=user.hospital_id, case_id=case_id, reason=event, actor_id=user.id, actor_role=user.role)
         if event in QUERY_EVENTS and open_query:      # a payer query arrived: open it on the query desk
             from .querydesk import open_query
             open_query(c, user, case, QUERY_EVENTS[event], payload)

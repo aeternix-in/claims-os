@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from . import adjudicate as adj
 from . import drafting as dr
 from .auth import User, current_user
+from . import versions
 from .db import tx
 from .querydesk import _ctx
 
@@ -148,6 +149,7 @@ def _set(lid: str, user: User, status: str, roles: set[str]):
         c.execute("""insert into case_events (hospital_id, case_id, event, from_stage, to_stage, actor_id, actor_role, payload)
                      values (%s,%s,%s,%s,%s,%s,%s,%s)""", (user.hospital_id, l["case_id"], f"letter_{status}", st, st, user.id, user.role,
                                                        Jsonb({"letter_id": lid, "kind": l["kind"]})))
+        versions.record(c, hospital_id=user.hospital_id, case_id=l["case_id"], reason=f"letter_{status}", actor_id=user.id, actor_role=user.role)
     return _view(l)
 
 

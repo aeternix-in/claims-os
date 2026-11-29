@@ -4,8 +4,7 @@ Cashless insurance claims for Indian hospitals, from admission to the money in t
 bill audit, document intake with a pre-submission check, payer queries, follow-up letters, bank matching, leakage
 reports, and NHCX.
 
-> **Status:** working end to end on local machines against a mock insurer. **Demo data only:** the current Supabase
-> project is in Singapore and known security gaps are open. Read [Security and data protection](#security-and-data-protection)
+> **Status:** working end to end on local machines against a mock insurer. **Demo data only:** known security gaps are open. Read [Security and data protection](#security-and-data-protection)
 > and [Before real patients](#before-real-patients) first.
 
 ---
@@ -293,6 +292,26 @@ source .venv/bin/activate
 End-to-end scripts against a local Postgres (no Supabase): `engine/tests/e2e_*.py`; each file's docstring says how.
 The bill audit was checked against the CTO demo's own calculation on 500 random bills (0 differences).
 
+
+### Local database without Supabase
+```bash
+export PGHOST=/tmp PGUSER=postgres          # or however your local Postgres is reached
+scripts/local_db_reset.sh ax                # stub + all migrations + local seed (desk/doc/acc/owner@demo.in, other@x.in)
+(cd engine && TEST_DATABASE_URL="postgresql://postgres@/ax?host=/tmp" pytest -q)   # includes the live DB tests
+```
+The e2e scripts chain on one database: `e2e_local` → `e2e_queries_letters` → `e2e_bank` → `e2e_reports` → `e2e_nhcx`.
+
+### Model gateway (engine/app/gateway.py)
+Every model call goes through one gateway: a registered purpose (9, per the 7-engine design), a model tier, identifier
+masking, and a row in `model_calls` (never the prompt). `MODEL_PROVIDER=fake` (default, offline) or `gemini` with
+`GEMINI_API_KEY`. Model names per tier: `MODEL_SMALL`, `MODEL_MID`, `MODEL_LARGE`, `MODEL_EMBED`.
+AI Studio is for demo data only; switch to Vertex AI in an Indian region before real patients.
+
+### Claim versions (engine/app/versions.py)
+Every change to a case writes an immutable version (full snapshot, diff, hash chained to the previous one). The version a
+filing produces (`submit_preauth`, `request_final_auth`, `submit_claim`) is locked. API: `GET /cases/{id}/versions`,
+`/versions/{n}`, `/versions/{a}/diff/{b}`; the list response includes a chain check.
+
 ---
 
 ## Deploy
@@ -380,7 +399,7 @@ setup, payers, roles, live updates.
 ### Where data is today
 | Thing | Where | OK for |
 |---|---|---|
-| Database, logins, documents (current Supabase project) | **Singapore (ap-southeast-1)**, free plan | **Synthetic / demo data only** |
+| Database, logins, documents (current Supabase project) | **Mumbai (ap-south-1)**, free plan | **Synthetic / demo data only** until the gaps below are closed |
 | Engine, web app | Developers' laptops (`localhost`) | Testing |
 | NHCX | Local mock with dummy keys | Testing |
 
@@ -418,7 +437,7 @@ must also be in India (Fly.io `bom`, or a Mumbai provider).
 screenshots or GitHub issues. Use synthetic data for bug reports.
 
 ## Before real patients
-1. **Mumbai region:** move off the Singapore project (above).
+1. **Mumbai region:** done (project moved to ap-south-1); the engine host must be in India too.
 2. **Fix the known security gaps** above, starting with NHCX callback verification and column encryption.
 3. **Clinical sign-off** of `engine/rules/clinical.yaml` and the SNOMED codes.
 4. **Scheme rules** marked UNVERIFIED checked against current circulars.

@@ -43,6 +43,7 @@ from aeternix_core.nhcx.responses import UnreadableResponse, interpret
 
 from . import storage
 from .auth import User, current_user
+from . import versions
 from .config import get_settings
 from .db import tx
 
@@ -488,6 +489,7 @@ def handle_payment_notice(body: dict) -> tuple[dict, tuple[int, dict] | None]:
                      values (%s,%s,'nhcx_payment_notice',%s,%s,'system',%s,%s)""",
                   (out["hospital_id"], out["case_id"], cs["stage"], cs["stage"], Jsonb({"utr": utr, "amount": amount}),
                    f"Insurer reports payment of ₹{amount} (UTR {utr}); waiting for the bank credit"))
+        versions.record(c, hospital_id=out["hospital_id"], case_id=out["case_id"], reason="nhcx_payment_notice")
         # NHA guide checkpoint 13: acknowledge with a Task carrying the case number
         task = {"resourceType": "Task", "id": str(uuid.uuid4()), "status": "completed", "intent": "order",
                 "description": "Payment notice received" + (f" (UTR {utr})" if utr else ""),

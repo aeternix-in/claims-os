@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from . import adjudicate as adj
 from .auth import User, current_user
+from . import versions
 from .db import tx
 
 router = APIRouter(tags=["billing"])
@@ -114,6 +115,7 @@ def put_bill(case_id: str, body: BillIn, user: User = Depends(current_user)):
                      values (%s,%s,'bill_updated',%s,%s,%s,%s,%s,%s)""",
                   (user.hospital_id, case_id, row["stage"], row["stage"], user.id, user.role,
                    Jsonb({"lines": len(lines), "gross": audit["gross"], "expected_payable": audit["expected_payable"]}), body.note))
+        versions.record(c, hospital_id=user.hospital_id, case_id=case_id, reason="bill_updated", actor_id=user.id, actor_role=user.role)
     return {"lines": lines, "audit": audit}
 
 
