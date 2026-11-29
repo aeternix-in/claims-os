@@ -8,6 +8,7 @@ export const NAV = [
   { name: 'overview', ready: true, label: 'Overview', group: 'Run the desk', hint: 'Money, clocks and what needs action' },
   { name: 'desk', label: 'Claims desk', group: 'Run the desk', hint: 'Every admission across every payer', ready: true },
   { name: 'preauth', ready: true, label: 'Pre-auth', group: 'Run the desk', hint: 'Requests on the one-hour clock' },
+  { name: 'verify', ready: true, label: 'Verify queue', group: 'Run the desk', hint: 'Values read with low confidence, checked against their page' },
   { name: 'queries', ready: true, label: 'Queries', group: 'Run the desk', hint: 'Payer questions with drafted replies' },
   { name: 'discharge', ready: true, label: 'Discharge', group: 'Run the desk', hint: 'Final approvals on the three-hour clock' },
   { name: 'cash', ready: true, label: 'Claim to cash', group: 'Get paid', hint: 'Receivables, ageing and follow-ups' },

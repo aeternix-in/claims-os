@@ -307,6 +307,14 @@ masking, and a row in `model_calls` (never the prompt). `MODEL_PROVIDER=fake` (d
 `GEMINI_API_KEY`. Model names per tier: `MODEL_SMALL`, `MODEL_MID`, `MODEL_LARGE`, `MODEL_EMBED`.
 AI Studio is for demo data only; switch to Vertex AI in an Indian region before real patients.
 
+### Ingestion: AI reader and verify queue (engine/app/reader.py)
+Each upload is read twice: the pattern reader (regex, unchanged) and the AI reader (gateway purpose `extract_fields`; text for
+digital PDFs, page images for scans and photos). Every field gets a confidence, the page and the exact quote. Readers agreeing
+raises confidence; disagreeing, or a value failing a check (date, amount, ICD-10, age), caps it below 80%. Below 80% goes to the
+**Verify queue** (`GET /verify-queue`, web: *Verify queue*). Stats for the Engine room: `GET /engines/ingestion`, including
+*wrong but confident* (corrected by a person despite high confidence), the number to watch. If the AI reader fails, the
+pattern reader's fields are kept and `documents.ai_status` says why.
+
 ### Claim versions (engine/app/versions.py)
 Every change to a case writes an immutable version (full snapshot, diff, hash chained to the previous one). The version a
 filing produces (`submit_preauth`, `request_final_auth`, `submit_claim`) is locked. API: `GET /cases/{id}/versions`,

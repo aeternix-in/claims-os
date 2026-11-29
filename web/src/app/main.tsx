@@ -15,6 +15,7 @@ import Overview from './screens/Overview';
 import Payers from './screens/Payers';
 import Admit from './screens/Admit';
 import CaseView from './screens/CaseView';
+import VerifyQueue from './screens/VerifyQueue';
 
 function Placeholder() {
   const name = useLocation().pathname.slice(1);
@@ -35,6 +36,7 @@ function App() {
         <Route path="desk" element={<Desk />} />
         <Route path="preauth" element={<Preauth />} />
         <Route path="queries" element={<QueryDesk />} />
+        <Route path="verify" element={<VerifyQueue />} />
         <Route path="discharge" element={<Discharge />} />
         <Route path="cash" element={<Cash />} />
         <Route path="bank" element={<BankMatch />} />

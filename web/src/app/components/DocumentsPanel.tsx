@@ -2,13 +2,29 @@ import { useEffect, useRef, useState } from 'react';
 import { engine, engineUpload, openDocument } from '../lib/api';
 
 interface Doc { id: string; filename: string; doc_type: string; pages: number; read_method: string; type_confirmed: boolean; created_at: string }
-interface Fld { id: string; document_id: string; name: string; value: string; original_value: string; page: number; snippet: string; confirmed: boolean }
+interface Fld { id: string; document_id: string; name: string; value: string; original_value: string; page: number; snippet: string; confirmed: boolean;
+  confidence: number | null; quote: string | null; flags: string[]; sources: { method: string; value: string; confidence: number }[] }
 interface Resp { documents: Doc[]; fields: Fld[]; types: Record<string, string>; key_fields: string[] }
 
 const LABEL: Record<string, string> = {
   patient_name: 'Patient name', uhid: 'UHID', admission_date: 'Admission date', discharge_date: 'Discharge date',
   diagnosis: 'Diagnosis', icd10: 'ICD-10', policy_number: 'Policy number', total_amount: 'Bill total', treating_doctor: 'Treating doctor',
+  age: 'Age', sex: 'Sex', procedure: 'Procedure', member_id: 'Member ID', room_category: 'Room category',
 };
+export const FLAG: Record<string, string> = {
+  readers_disagree: 'Readers disagree', invalid_date: 'Not a valid date', implausible_date: 'Date looks wrong',
+  invalid_amount: 'Not a valid amount', invalid_icd10: 'Not an ICD-10 code', invalid_age: 'Age looks wrong',
+  invalid_sex: 'Sex not M/F/O', empty: 'Empty',
+};
+export const REVIEW_AT = 0.8;
+
+/** Confidence chip: green at or above the review threshold, amber below, red under 60% or when a check failed. */
+export function Confidence({ c, flags = [] }: { c: number | null; flags?: string[] }) {
+  if (c == null) return null;
+  const pct = Math.round(c * 100);
+  const tone = flags.length || c < 0.6 ? 'text-crit border-crit' : c < REVIEW_AT ? 'text-warn border-warn' : 'text-good border-good';
+  return <span className={`ml-2 inline-block rounded border px-1 text-[11px] ${tone}`} title="How sure the reader was">{pct}%</span>;
+}
 const METHOD: Record<string, string> = { 'pdf-text': 'PDF text', 'ocr-tesseract': 'OCR', 'pdf-text+ocr': 'PDF + OCR', text: 'Text' };
 
 function FieldRow({ f, isKey, onDone }: { f: Fld; isKey: boolean; onDone: () => void }) {
@@ -23,10 +39,13 @@ function FieldRow({ f, isKey, onDone }: { f: Fld; isKey: boolean; onDone: () => 
   }
   return (
     <tr className="border-b border-line last:border-0 align-top">
-      <td className="px-3 py-2 text-ink-2">{LABEL[f.name] ?? f.name}{isKey && <span className="ml-1 text-[11px] text-warn">key</span>}</td>
+      <td className="px-3 py-2 text-ink-2">{LABEL[f.name] ?? f.name}{isKey && <span className="ml-1 text-[11px] text-warn">key</span>}
+        {!f.confirmed && <Confidence c={f.confidence} flags={f.flags} />}</td>
       <td className="px-3 py-2">
         <input className="input py-1" value={v} onChange={(e) => setV(e.target.value)} aria-label={LABEL[f.name]} />
-        <div className="mt-1 truncate text-[12px] text-ink-3" title={f.snippet}>p.{f.page}: “…{f.snippet}…”</div>
+        <div className="mt-1 truncate text-[12px] text-ink-3" title={f.quote ?? f.snippet}>p.{f.page}: “{f.quote ?? `…${f.snippet}…`}”</div>
+        {!f.confirmed && f.flags?.length > 0 && <div className="text-[12px] text-crit">{f.flags.map((x) => FLAG[x] ?? x).join(' · ')}
+          {f.flags.includes('readers_disagree') && <> : {f.sources.map((s) => `“${s.value}”`).join(' vs ')}</>}</div>}
         {f.confirmed && f.value !== f.original_value && <div className="text-[12px] text-ink-3">Read as “{f.original_value}”, corrected</div>}
         {err && <div className="text-[12px] text-crit">{err}</div>}
       </td>
@@ -56,8 +75,10 @@ export default function DocumentsPanel({ caseId, onChange }: { caseId: string; o
     for (const f of Array.from(files)) {
       const form = new FormData(); form.append('file', f);
       try {
-        const r = await engineUpload<{ document: Doc; fields: unknown[] }>(`/cases/${caseId}/documents`, form);
-        out.push({ name: f.name, text: `Read as ${d?.types[r.document.doc_type] ?? r.document.doc_type}, ${r.fields.length} field(s) found` });
+        const r = await engineUpload<{ document: Doc; fields: { needs_review: boolean }[]; ai_status: string }>(`/cases/${caseId}/documents`, form);
+        const toCheck = r.fields.filter((x) => x.needs_review).length;
+        out.push({ name: f.name, text: `Read as ${d?.types[r.document.doc_type] ?? r.document.doc_type}, ${r.fields.length} field(s) found`
+          + (toCheck ? `, ${toCheck} to check against the page` : '') + (r.ai_status?.startsWith('error') ? ' (AI reader unavailable; pattern reader used)' : '') });
       } catch (e) { out.push({ name: f.name, text: (e as Error).message, bad: true }); }
     }
     setMsgs(out); setBusy(false); refresh();

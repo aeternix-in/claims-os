@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from . import intake, storage
 from .auth import User, current_user
 from . import versions
+from . import reader
 from .db import tx
 
 router = APIRouter(tags=["documents"])
@@ -59,25 +60,33 @@ async def upload(case_id: str, file: UploadFile = File(...), doc_type: str | Non
                                   "message": f"Already uploaded as {dup['filename']}" + ("" if same else " on another case")})
 
     result = intake.read_document(data, mime)              # OCR can be slow; outside the transaction
+    fields, ai_status, ai_type = reader.read_fields(result, data, mime, hospital_id=user.hospital_id,
+                                                    case_id=case_id, actor_id=user.id)   # model call: also outside
     path = f"{user.hospital_id}/{digest[:2]}/{digest}"
     storage.put(path, data, mime)
 
-    final_type = doc_type or result.doc_type
+    final_type = doc_type or (ai_type if result.doc_type == "other" and ai_type else result.doc_type)
     with tx() as c:
         doc = c.execute("""insert into documents (hospital_id, case_id, sha256, storage_path, filename, mime, doc_type, pages,
-                           uploaded_by, read_method, page_types, type_scores, type_confirmed, size_bytes)
-                           values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning *""",
+                           uploaded_by, read_method, page_types, type_scores, type_confirmed, size_bytes, ai_status)
+                           values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning *""",
                         (user.hospital_id, case_id, digest, path, file.filename, mime, final_type, len(result.pages),
-                         user.id, result.method, Jsonb(result.page_types), Jsonb(result.scores), bool(doc_type), len(data))).fetchone()
+                         user.id, result.method, Jsonb(result.page_types), Jsonb(result.scores), bool(doc_type), len(data),
+                         ai_status)).fetchone()
         for i, (text, pt) in enumerate(zip(result.pages, result.page_types), start=1):
             c.execute("insert into document_pages (document_id, hospital_id, page, text, page_type) values (%s,%s,%s,%s,%s)",
                       (doc["id"], user.hospital_id, i, text, pt))
-        for f in result.fields:
+        for f in fields:
             c.execute("""insert into extracted_fields (hospital_id, case_id, document_id, name, value, original_value, page,
-                         start_pos, end_pos, snippet, method) values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                      (user.hospital_id, case_id, doc["id"], f.name, f.value, f.value, f.page, f.start, f.end, f.snippet, f.method))
-        _event(c, user, case, "document_added", {"document_id": str(doc["id"]), "doc_type": final_type, "sha256": digest})
-    return {"document": doc, "fields": [f.__dict__ for f in result.fields], "read_method": result.method}
+                         start_pos, end_pos, snippet, method, confidence, quote, sources, flags)
+                         values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                      (user.hospital_id, case_id, doc["id"], f.name, f.value, f.value, f.page, f.start, f.end, f.snippet,
+                       f.method, f.confidence, f.quote, Jsonb(f.sources), Jsonb(f.flags)))
+        review = sum(f.needs_review for f in fields)
+        _event(c, user, case, "document_added", {"document_id": str(doc["id"]), "doc_type": final_type, "sha256": digest,
+                                                 "fields": len(fields), "to_verify": review, "ai": ai_status})
+    return {"document": doc, "read_method": result.method, "ai_status": ai_status,
+            "fields": [{**{k: v for k, v in f.__dict__.items()}, "needs_review": f.needs_review} for f in fields]}
 
 
 @router.get("/cases/{case_id}/documents")
@@ -140,3 +149,46 @@ def confirm(field_id: str, body: Confirm, user: User = Depends(current_user)):
         _event(c, user, _case(c, str(f["case_id"]), user), "field_confirmed",
                {"field_id": field_id, "name": f["name"], "corrected": value != f["original_value"]})
     return f
+
+
+# ---------------------------------------------------------------- Engine 1: verify queue and stats
+@router.get("/verify-queue")
+def verify_queue(limit: int = 100, user: User = Depends(current_user)):
+    """Values read below the review threshold (or flagged), not yet checked by a person. Oldest case first."""
+    with tx() as c:
+        rows = c.execute("""select f.id, f.name, f.value, f.page, f.confidence, f.quote, f.flags, f.sources, f.created_at,
+                            d.id as document_id, d.filename, d.doc_type, c.id as case_id, c.case_number, c.stage,
+                            p.full_name as patient_name
+                            from extracted_fields f join documents d on d.id = f.document_id
+                            join cases c on c.id = f.case_id join patients p on p.id = c.patient_id
+                            where f.hospital_id=%s and not f.confirmed
+                              and (f.confidence < %s or jsonb_array_length(f.flags) > 0)
+                              and c.stage not in ('closed', 'paid', 'rejected', 'denied')
+                            order by c.admitted_at, f.confidence nulls first limit %s""",
+                         (user.hospital_id, reader.REVIEW_THRESHOLD, min(limit, 500))).fetchall()
+    return {"threshold": reader.REVIEW_THRESHOLD, "items": rows}
+
+
+@router.get("/engines/ingestion")
+def ingestion_stats(user: User = Depends(current_user)):
+    with tx() as c:
+        d = c.execute("""select count(*) as documents, coalesce(sum(pages),0) as pages,
+                         count(*) filter (where ai_status = 'ok') as ai_read,
+                         count(*) filter (where ai_status like 'error%%') as ai_failed
+                         from documents where hospital_id=%s""", (user.hospital_id,)).fetchone()
+        f = c.execute("""select count(*) as fields,
+                         count(*) filter (where confidence < %s or jsonb_array_length(flags) > 0) as sent_to_verify,
+                         count(*) filter (where not confirmed and (confidence < %s or jsonb_array_length(flags) > 0)) as waiting,
+                         count(*) filter (where confirmed and value <> original_value) as corrected,
+                         count(*) filter (where confirmed and value <> original_value and confidence >= %s) as wrong_but_confident,
+                         count(*) filter (where flags ? 'readers_disagree') as readers_disagree
+                         from extracted_fields where hospital_id=%s""",
+                      (reader.REVIEW_THRESHOLD,) * 3 + (user.hospital_id,)).fetchone()
+        bands = c.execute("""select case when confidence is null then 'not scored'
+                               when confidence < 0.6 then 'under 60%%' when confidence < 0.7 then '60-70%%'
+                               when confidence < 0.8 then '70-80%%' when confidence < 0.9 then '80-90%%'
+                               when confidence < 0.99 then '90-99%%' else '99%%+' end as band, count(*) as n
+                             from extracted_fields where hospital_id=%s group by 1""", (user.hospital_id,)).fetchall()
+        by_type = c.execute("""select d.doc_type, count(*) as n from extracted_fields f join documents d on d.id=f.document_id
+                               where f.hospital_id=%s group by 1 order by 2 desc""", (user.hospital_id,)).fetchall()
+    return {"threshold": reader.REVIEW_THRESHOLD, **d, **f, "confidence_bands": bands, "fields_by_doc_type": by_type}
