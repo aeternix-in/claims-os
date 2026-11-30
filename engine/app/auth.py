@@ -19,6 +19,13 @@ class User:
     hospital_id: str
     role: str
     full_name: str
+    staff_role: str | None = None      # Aeternix staff: operator | reviewer | clinical_admin
+
+
+# Aeternix staff act inside one granted hospital at a time (header X-Hospital). Their role maps onto the
+# hospital roles the routes already check: operator acts like admin (imports, runs, settings), reviewer like the
+# desk (review queue, linking, labels), clinical_admin like the treating doctor (clinical items, rule approval).
+STAFF_ROLE_AS = {"operator": "admin", "reviewer": "desk", "clinical_admin": "doctor"}
 
 
 @lru_cache
@@ -54,8 +61,20 @@ def current_user(request: Request, cred: HTTPAuthorizationCredentials = Depends(
     with pool().connection() as c:
         row = c.execute("select hospital_id, role, full_name from profiles where user_id = %s",
                         (claims["sub"],)).fetchone()
-    if not row:
+        staff = None if row else c.execute("select full_name, role from aeternix_staff where user_id=%s and active",
+                                           (claims["sub"],)).fetchone()
+        grants = [str(g["hospital_id"]) for g in c.execute("select hospital_id from staff_grants where user_id=%s",
+                                                             (claims["sub"],)).fetchall()] if staff else []
+    if row:
+        user = User(claims["sub"], str(row["hospital_id"]), row["role"], row["full_name"])
+    elif staff:
+        want = request.headers.get("x-hospital") or (grants[0] if len(grants) == 1 else None)
+        if not want:
+            raise HTTPException(400, {"code": "choose_hospital", "message": "Choose a hospital (X-Hospital header)", "grants": grants})
+        if want not in grants:
+            raise HTTPException(403, {"code": "no_grant", "message": "You have no grant for that hospital"})
+        user = User(claims["sub"], want, STAFF_ROLE_AS[staff["role"]], staff["full_name"], staff_role=staff["role"])
+    else:
         raise HTTPException(403, "No profile: ask an admin to add you to a hospital")
-    user = User(claims["sub"], str(row["hospital_id"]), row["role"], row["full_name"])
     request.state.user = user          # read by the access-log middleware after the response
     return user

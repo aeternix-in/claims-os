@@ -389,6 +389,61 @@ filing produces (`submit_preauth`, `request_final_auth`, `submit_claim`) is lock
 
 ---
 
+## Replay: a hospital's past claims (Phase A)
+
+Replay runs a hospital's historical claims through the engines as if live, to measure what the Scrubber would have
+caught before it touches a live claim (29 Nov architecture, sections 4 and 13). It is run by Aeternix staff, not
+by the hospital.
+
+**Staff access.** Aeternix people sign in with their own Supabase user, listed in `aeternix_staff`
+(operator / reviewer / clinical_admin) with a row in `staff_grants` per hospital. With more than one grant they send
+`X-Hospital: <hospital id>`. `GET /me` shows who the engine thinks you are.
+
+**The job queue.** Every step is a row in `jobs`, queued by an event in `events`. Run a worker with
+`python -m app.worker` (or call `POST /jobs/run` as an operator). Failed jobs retry after 30 s, 2 min, 10 min, then
+go `dead` with an operator task. `GET /jobs?status=dead`, `POST /jobs/{id}/retry`.
+
+**Import a bundle** (one ZIP: claim folders of PDFs, the TPA/insurer MIS register as CSV, the bank statement as CSV):
+
+```bash
+curl -F file=@bundle.zip -H "Authorization: Bearer $OPS" -H "X-Hospital: $HID" $API/imports
+curl -X POST -H "Authorization: Bearer $OPS" -H "X-Hospital: $HID" $API/jobs/run
+curl -H "Authorization: Bearer $OPS" -H "X-Hospital: $HID" $API/imports/<id>      # status, jobs, report
+```
+
+If the register's columns aren't recognised the import stops at `needs_mapping`; `GET /imports/<id>` lists the
+columns and a guess, `PUT /imports/<id>/mapping` with `{"columns": {"claim_no": "...", "patient_name": "...", "doa": "..."}}`
+saves a profile (reused automatically for the same export) and resumes.
+
+What the import does: hashes every file and skips exact duplicates; reads documents with the rules reader (no model
+calls in bulk); dates each document by the date printed on it (else the file's date): `effective_at`; makes one case
+per register row; links each document by claim no → pre-auth no → policy+DOA → UHID+DOA → IP no → patient name+DOA
+(Jaro-Winkler ≥ 0.92, low confidence), then by folder when a folder agrees on one claim; anything else becomes a
+reviewer task. Outcomes: settlement letters → payer events and deductions (fixed reason codes, a cause per code; lines
+must add up to claimed − settled), register values filled in where letters are silent and flagged where they disagree;
+bank credits matched strictly (UTR → exact net amount within 10 days and unique → one credit = one exact subset of a
+payer's claims; never fuzzy). The import report is in `imports.report`.
+
+**Run and score:**
+
+```bash
+curl -X POST -d '{"import_id":"<id>"}' -H "Content-Type: application/json" ... $API/replay/runs
+curl -X POST ... $API/jobs/run
+curl ... $API/replay/runs/<run>                 # development split scored; holdout hidden
+curl -X POST ... $API/replay/runs/<run>/freeze  # scores the holdout once, hashes the metrics
+curl ... $API/replay/runs/<run>/report.pdf
+```
+
+Split by admission date: earliest 70% development, latest 30% holdout. Predictions are made at four checkpoints
+(pre-auth filed, query received, final filed, after settlement) through the time cursor `checks.run(as_of=…)`, which
+shows the engine only documents, fields and bill lines dated on or before the cursor; each prediction stores what it
+saw. Predictions are append-only. Freezing records the commit, a fingerprint of `engine/rules/`, and prompt versions,
+and is refused if the code or rules changed since the run. Reviewer corrections go to `POST /labels`; only the scorer
+reads them (a test enforces it).
+
+**Synthetic bundle.** `python engine/tests/bundle.py /tmp/bundle.zip` writes a 50-claim bundle with an answer key
+(see the docstring). `tests/test_replay_live.py` is the Gate-1 acceptance suite over it.
+
 ## Deploy
 - **Web → Netlify:** site from this repo; `web/netlify.toml` sets the build. Add the three `VITE_*` variables.
 - **Engine → Fly.io (`bom`) or Render:** `docker build -f engine/Dockerfile .` **from the repo root** (it includes

@@ -20,9 +20,25 @@ def stage_for(case_stage: str) -> str:
     return "claim"
 
 
-def run(c, case_id: str, user: User, stage: str, trigger: str = "manual") -> dict:
+def run(c, case_id: str, user: User, stage: str, trigger: str = "manual", as_of=None, persist: bool = True) -> dict:
+    """Run the Scrubber. With as_of (Replay's time cursor) the engine sees only what existed then: documents whose
+    effective date is on or before the cursor, fields read from them, bill lines from those bills, case dates that
+    had happened; no clinical-defence run, no clearances, nothing written. The cursor is the only door to the
+    past: Replay never passes anything else."""
     row, policy, rules, hospital = _context(c, case_id, user.hospital_id)
-    lines = c.execute("select * from bill_lines where case_id=%s order by position", (case_id,)).fetchall()
+    vis = "" if as_of is None else " and d.effective_at <= %(as_of)s"
+    p = {"case": case_id, "as_of": as_of}
+    if as_of is None:
+        lines = c.execute("select * from bill_lines where case_id=%(case)s order by position", p).fetchall()
+    else:
+        lines = c.execute("""select l.* from bill_lines l join documents d on d.id = l.document_id
+                             where l.case_id=%(case)s and d.effective_at <= %(as_of)s order by l.position""", p).fetchall()
+        row = dict(row)
+        for k in ("admitted_at", "discharged_at"):
+            if row.get(k) and row[k] > as_of:
+                row[k] = None
+        row["settled_amount"] = None
+        row["received_amount"] = None
     audit = None
     if lines:
         bill = [adj.BillLine(l["category"], l["description"], _f(l["qty"]), _f(l["rate"]), _f(l["mou_rate"]), l["to_payer"])
@@ -31,28 +47,36 @@ def run(c, case_id: str, user: User, stage: str, trigger: str = "manual") -> dic
                                _f(row["approved_amount"]) or 0)
         audit["_categories"] = [l["category"] for l in lines]
         audit["_icu_days"] = sum(_f(l["qty"]) for l in lines if l["category"] == "icu")
-    docs = c.execute("""select d.id, d.doc_type, d.filename, coalesce(string_agg(p.text, E'\\n' order by p.page), '') as text
+    docs = c.execute(f"""select d.id, d.doc_type, d.filename, coalesce(string_agg(p.text, E'\\n' order by p.page), '') as text
                         from documents d left join document_pages p on p.document_id=d.id
-                        where d.case_id=%s group by d.id""", (case_id,)).fetchall()
-    fields = c.execute("select id, document_id, name, value, page, confirmed, snippet from extracted_fields where case_id=%s",
-                       (case_id,)).fetchall()
+                        where d.case_id=%(case)s{vis} group by d.id""", p).fetchall()
+    fields = c.execute(f"""select f.id, f.document_id, f.name, f.value, f.page, f.confirmed, f.snippet from extracted_fields f
+                           join documents d on d.id = f.document_id where f.case_id=%(case)s{vis}""", p).fetchall()
     payer = c.execute("select kind, rules from payers where id=%s", (row["payer_id"],)).fetchone()
     patient = c.execute("select full_name from patients where id=%s", (row["patient_id"],)).fetchone()
     results = scrubber.run_checks(stage, row, payer["kind"] if payer else "insurer", docs, fields, audit,
                                   (payer or {}).get("rules") or {}, patient["full_name"],
+                                  today=as_of.date() if as_of is not None else None,
                                   checklist=row.get("ui_checklist"))
-    defence = c.execute("select * from clinical_defence_runs where case_id=%s order by id desc limit 1", (case_id,)).fetchone()
-    now = c.execute("select hash from claim_versions where case_id=%s order by version desc limit 1", (case_id,)).fetchone()
-    results += clinical_defence.as_flags(defence, now["hash"] if now else None)
-    clear = {r["rule_id"]: r for r in c.execute(
-        "select rule_id, note, cleared_name, cleared_role, created_at from check_clearances where case_id=%s and stage=%s",
-        (case_id, stage)).fetchall()}
+    if as_of is None:
+        defence = c.execute("select * from clinical_defence_runs where case_id=%s order by id desc limit 1", (case_id,)).fetchone()
+        now = c.execute("select hash from claim_versions where case_id=%s order by version desc limit 1", (case_id,)).fetchone()
+        results += clinical_defence.as_flags(defence, now["hash"] if now else None)
+        clear = {r["rule_id"]: r for r in c.execute(
+            "select rule_id, note, cleared_name, cleared_role, created_at from check_clearances where case_id=%s and stage=%s",
+            (case_id, stage)).fetchall()}
+    else:
+        clear = {}
     summary = scrubber.summarise(results, clear)
     summary["stage"] = stage
     preflight.enrich(summary, audit, (payer or {}).get("rules") or {})
     for r in summary["results"]:
         for k in ("id",):
             r.pop(k, None)
+    if as_of is not None:
+        summary["_seen"] = {"documents": [str(d["id"]) for d in docs], "bill_lines": len(lines)}
+    if not persist:
+        return summary
     c.execute("insert into check_runs (hospital_id, case_id, stage, status, summary, run_by, trigger) values (%s,%s,%s,%s,%s,%s,%s)",
               (user.hospital_id, case_id, stage, summary["status"], Jsonb(summary, dumps=_dumps), user.id, trigger))
     from . import flags

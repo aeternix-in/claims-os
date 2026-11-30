@@ -12,3 +12,12 @@ select u.id, h.id, x.n, x.r::user_role from h, auth.users u join (values
   ('acc@demo.in','Accounts','accounts'),('owner@demo.in','Owner','owner')) as x(e,n,r) on u.email = x.e;
 with h as (insert into hospitals (name) values ('Other Hospital') returning id)
 insert into profiles (user_id, hospital_id, full_name, role) select u.id, h.id, 'Other Desk', 'desk' from h, auth.users u where u.email='other@x.in';
+
+-- Aeternix staff (internal console): an operator and a reviewer with a grant to the demo hospital only
+insert into auth.users (email) values ('ops@aeternix.in'), ('rev@aeternix.in');
+insert into aeternix_staff (user_id, full_name, role)
+  select id, case email when 'ops@aeternix.in' then 'Operator' else 'Reviewer' end,
+         case email when 'ops@aeternix.in' then 'operator' else 'reviewer' end
+  from auth.users where email in ('ops@aeternix.in', 'rev@aeternix.in');
+insert into staff_grants (user_id, hospital_id)
+  select u.id, h.id from auth.users u, hospitals h where u.email in ('ops@aeternix.in', 'rev@aeternix.in') and h.name = 'Demo Hospital';

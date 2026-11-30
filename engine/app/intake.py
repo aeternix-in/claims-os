@@ -16,7 +16,8 @@ DOC_TYPES = {
     "investigation": "Investigation report", "policy_card": "Policy card", "scheme_card": "Scheme card",
     "id_proof": "Photo ID", "ot_notes": "Operation notes", "implant_invoice": "Implant invoice / sticker",
     "icu_chart": "ICU chart", "referral": "Referral letter", "consent": "Consent form",
-    "preauth_form": "Pre-auth form", "prescription": "Prescription", "other": "Other",
+    "preauth_form": "Pre-auth form", "prescription": "Prescription", "payer_letter": "Payer letter",
+    "bank_advice": "Bank / payment advice", "other": "Other",
 }
 
 # (doc_type, weight, regex). Highest total score wins; a title match scores most.
@@ -36,6 +37,9 @@ CLASSIFIER: list[tuple[str, int, str]] = [
     ("consent", 9, r"informed consent|consent form"),
     ("preauth_form", 10, r"pre-?authori[sz]ation|request for cashless"),
     ("prescription", 5, r"\brx\b|prescription"),
+    ("payer_letter", 14, r"settlement advice|settlement letter|query letter|deficiency letter|letter of authori[sz]ation|claim (is )?(settled|repudiated|rejected)"),
+    ("payer_letter", 4, r"amount settled|net amount paid|tds deducted|please submit|kindly submit"),
+    ("bank_advice", 10, r"payment advice|remittance advice|utr intimation"),
 ]
 
 
