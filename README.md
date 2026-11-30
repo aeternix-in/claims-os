@@ -359,6 +359,29 @@ Sending needs a current sign-off, checked twice:
   current sign-off (422 `signoff_missing` / `signoff_stale`; the live adapter reloads the claim). The version that goes
   out is locked.
 
+### Guardrails (29 Nov architecture) and the Query engine (Day 6)
+- **Run modes** `replay | shadow | assist` on every case (`PUT /hospital/run-mode` sets the default for new claims,
+  `PUT /cases/{id}/run-mode` one claim; owner/admin). Everything the engine sends goes through `run_mode.guard()`, which
+  refuses anything outside assist and logs every attempt in `outbound_log`. Shadow and replay claims are never signed off.
+- **Aadhaar**: masked to the last 4 digits in every stored page text and field, blacked out on page images before a model
+  sees them. Data stored before step 13: `python scripts/mask_existing_aadhaar.py` (dry run), then `--apply`.
+- **Logs** carry ids, never names, numbers or page text (log filter + scrubbed stored errors). **access_log** records
+  every read or change of a claim (append-only).
+- **Ingestion confidence by code**: 1.0 text layer, 0.95 two agreeing reads, 0.8 one read whose quote is on the page,
+  0.5 any failed check. Amounts and IDs need two reads; a failing field gets one tier-2 re-read before a person.
+- **Gateway**: prompts in `engine/prompts/<purpose>/<version>.yaml`, temperature 0, schema check with one repair retry,
+  response cache, cost in rupees (`MODEL_PRICES_INR`), circuit breaker (`MODEL_FALLBACK_PROVIDER`), Vertex AI Mumbai
+  (`MODEL_PROVIDER=vertex`, `VERTEX_PROJECT`), and with `APP_ENV=production` the engine refuses to start if any model
+  endpoint is outside India.
+- **Flags and tasks as rows**: status, severity (block/high/medium/low), desk action, at most 3 low flags shown; a task per
+  open flag for a role, due by the claim's clock. `GET /cases/{id}/flags`, `POST /flags/{id}/actions`, `GET /tasks`.
+  Fixes store before, after and citation (`fixes`); the loop stops at 3 passes; a forced clinical-path edit fails (tested).
+- **Query engine** (`app/query_engine.py`): split into labelled asks, evidence by code (D0 = facts computed from the
+  record), precedent from accepted replies, a draft where every factual sentence cites `[D<n> p<page>]`, quotes checked
+  on the page and support checked; unsupported sentences removed, their ask `needs_input` with a task; doctor signs
+  clinical replies; an uncited sentence can't be signed off; sent replies record `edit_ratio`; a repeated ask escalates.
+  In the product: each open query shows **Engine draft with citations** with "Use in the reply" and sign-off.
+
 ### Claim versions (engine/app/versions.py)
 Every change to a case writes an immutable version (full snapshot, diff, hash chained to the previous one). The version a
 filing produces (`submit_preauth`, `request_final_auth`, `submit_claim`) is locked. API: `GET /cases/{id}/versions`,

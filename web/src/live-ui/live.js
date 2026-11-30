@@ -236,6 +236,11 @@ export function makeLive(ui) {
       recordFix: (caseId, ruleId, before, after) =>
         call(`/cases/${caseId}/fixes`, { method: "POST", body: JSON.stringify({ rule_id: ruleId, before, after }) }),
       flags: (caseId) => call(`/cases/${caseId}/flags`),
+      draftReply: (claimId, queryId) =>
+        call(`/ui/engine/${encodeURIComponent(claimId)}/queries/${encodeURIComponent(queryId)}/draft`, { method: "POST" }),
+      replies: (caseId, queryRef) => call(`/cases/${caseId}/query-replies?query_ref=${encodeURIComponent(queryRef)}`),
+      signReply: (replyId) => call(`/query-replies/${replyId}/signoff`, { method: "POST" }),
+      replySent: (replyId, body) => call(`/query-replies/${replyId}/sent`, { method: "POST", body: JSON.stringify({ body }) }),
       tasks: (role) => call(`/tasks${role ? `?role=${role}` : ""}`),
     },
 

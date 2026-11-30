@@ -24153,6 +24153,7 @@ function Zx({ c: e, q: t, compact: n }) {
               "rounded border-l-2 border-line-strong bg-surface-2 px-3 py-2 text-sm text-ink-2",
             children: t.text,
           }),
+          LIVE && !n && s.jsx(LiveQueryDraft, { c: e, q: t }) /* Aeternix: engine draft with citations, live mode only */,
           l
             ? s.jsx(Rk, { c: e, q: t, role: a.settings.role })
             : s.jsx(Tk, { c: e, q: t }),
@@ -35479,15 +35480,19 @@ function LiveReadValue({ f, onDone }) {
 function LivePreflight({ c: e }) {
   const [st, setSt] = P.useState({ loading: !0 });
   const [reason, setReason] = P.useState(""), [busy, setBusy] = P.useState(""), [err, setErr] = P.useState(""), [showGreen, setShowGreen] = P.useState(!1);
+  const seq = P.useRef(0); /* only the latest reload may update the screen (an older, slower one must not overwrite it) */
   const load = P.useCallback(async () => {
+    const mine = ++seq.current;
     setErr("");
     try {
       await LIVE.engine.settle();
       const v = await LIVE.engine.view(e.id);
+      if (mine !== seq.current) return;
       if (!v.case_id) return setSt({ loading: !1, error: v.bridge_error || "This claim hasn't reached the engine yet. Make any change, or try again in a moment." });
       const [plan, defence, docs] = await Promise.all([LIVE.engine.plan(v.case_id), LIVE.engine.defence(v.case_id), LIVE.engine.fields(v.case_id)]);
+      if (mine !== seq.current) return;
       setSt({ loading: !1, caseId: v.case_id, view: v, plan, defence, docs });
-    } catch (x) { setSt({ loading: !1, error: x.message }); }
+    } catch (x) { if (mine === seq.current) setSt({ loading: !1, error: x.message }); }
   }, [e.id]);
   P.useEffect(() => { load(); }, [load, e.updatedAt]);
   if (st.loading) return s.jsx(O, { title: "Pre-flight", children: s.jsx("p", { className: "p-4 text-sm text-ink-3", children: "Checking the claim the way the payer will…" }) });
@@ -35569,6 +35574,74 @@ function LivePreflight({ c: e }) {
         ] }),
       }),
       err && s.jsx("p", { className: "text-sm text-crit", children: err }),
+    ],
+  });
+}
+
+
+/* ===================== Aeternix: live mode — Query engine (cited drafts) =====================
+ * The engine splits the payer's query into asks, gathers evidence from the record, drafts a reply in which every
+ * factual sentence cites a page, removes anything it can't support, and routes sign-off (doctor for clinical asks).
+ * "Use in the reply" copies the checked draft into this claim's own reply box, so the desk's existing flow continues. */
+const LIVE_ASK = { missing_document: "Missing document", clinical_clarification: "Clinical", billing_justification: "Billing",
+  policy_question: "Policy", identity_kyc: "Identity", other: "Other" };
+
+function LiveQueryDraft({ c: e, q: t }) {
+  const [st, setSt] = P.useState({ loading: !0 }), [busy, setBusy] = P.useState(""), [err, setErr] = P.useState("");
+  const load = P.useCallback(async () => {
+    try {
+      await LIVE.engine.settle();
+      const v = await LIVE.engine.view(e.id);
+      if (!v.case_id) return setSt({ loading: !1, caseId: null });
+      const r = await LIVE.engine.replies(v.case_id, t.id);
+      setSt({ loading: !1, caseId: v.case_id, reply: r.replies[0] || null, asks: r.asks.filter((a) => a.round_no === (r.replies[0]?.round_no ?? a.round_no)) });
+    } catch (x) { setSt({ loading: !1, error: x.message }); }
+  }, [e.id, t.id]);
+  P.useEffect(() => { load(); }, [load]);
+  const rep = st.reply;
+  /* the desk sent the reply through its own flow: record what went, so the engine learns from the edits */
+  P.useEffect(() => {
+    if (rep && t.status === "sent" && !rep.sent_at && (rep.signed_at || rep.signoff_role)) {
+      LIVE.engine.replySent(rep.id, t.draft || rep.body).then(load).catch(() => {});
+    }
+  }, [t.status, rep && rep.id]);
+  const run = (key, fn) => { setBusy(key); setErr(""); fn().then(load).catch((x) => setErr(x.message)).finally(() => setBusy("")); };
+  if (st.loading) return null;
+  const open = t.status === "open" || t.status === "with_doctor" || t.status === "ready";
+  const role = LIVE.me.role;
+  const canSign = rep && !rep.signed_at && (rep.signoff_role === "doctor" ? ["doctor", "admin"].includes(role) : ["desk", "admin", "owner"].includes(role));
+  return s.jsxs("div", {
+    className: "rounded border border-line px-3 py-3",
+    children: [
+      s.jsxs("div", { className: "flex flex-wrap items-center justify-between gap-2", children: [
+        s.jsx("div", { className: "text-sm font-semibold text-ink", children: "Engine draft with citations" }),
+        open && st.caseId && s.jsx(D, { size: "sm", variant: rep ? "ghost" : "primary", disabled: !!busy,
+          onClick: () => run("draft", () => LIVE.engine.draftReply(e.id, t.id)),
+          children: busy === "draft" ? "Reading the record…" : rep ? "Draft again" : "Draft with citations" }),
+      ] }),
+      !st.caseId && s.jsx("p", { className: "mt-1 text-xs text-ink-3", children: "This claim hasn't reached the engine yet." }),
+      st.error && s.jsx("p", { className: "mt-1 text-xs text-crit", children: st.error }),
+      !rep && st.caseId && s.jsx("p", { className: "mt-1 text-xs text-ink-3", children: "Every factual sentence will cite a page of this claim's record; anything it can't support is left out and becomes a task." }),
+      rep && s.jsxs("div", { className: "mt-2 flex flex-col gap-2", children: [
+        st.asks?.length > 0 && s.jsx("div", { className: "flex flex-wrap gap-1.5", children: st.asks.map((a) =>
+          s.jsx(ce, { tone: a.status === "needs_input" ? "warn" : "good", title: a.text, children: `${a.ask_no}. ${LIVE_ASK[a.label] || a.label}${a.status === "needs_input" ? ": needs input" : ""}` }, a.ask_no)) }),
+        s.jsx("pre", { className: "whitespace-pre-wrap rounded bg-surface-2 px-3 py-2 text-sm text-ink", children: rep.body }),
+        rep.removed?.length > 0 && s.jsxs("details", { className: "text-xs text-ink-3", children: [
+          s.jsx("summary", { children: `${rep.removed.length} sentence(s) left out because the record doesn't support them` }),
+          s.jsx("ul", { className: "mt-1 list-disc pl-5", children: rep.removed.map((x, i) => s.jsx("li", { children: `“${x.s}” (${x.why})` }, i)) }),
+        ] }),
+        s.jsxs("div", { className: "flex flex-wrap items-center gap-2", children: [
+          open && s.jsx(D, { size: "sm", variant: "ghost", onClick: () => de(e.id, (n) => { const qq = n.queries.find((x) => x.id === t.id); qq && (qq.draft = rep.body); }),
+            children: "Use in the reply" }),
+          canSign && s.jsx(D, { size: "sm", variant: "primary", disabled: !!busy, onClick: () => run("sign", () => LIVE.engine.signReply(rep.id)),
+            children: rep.signoff_role === "doctor" ? "Sign off (treating doctor)" : "Sign off" }),
+          rep.signed_at && s.jsx(ce, { tone: "good", children: `Signed off by ${rep.signed_name}` }),
+          !rep.signed_at && !canSign && s.jsx("span", { className: "text-xs text-ink-3", children: rep.signoff_role === "doctor" ? "The treating doctor signs this off (clinical ask)." : "The insurance desk signs this off." }),
+          rep.sent_at && s.jsx("span", { className: "text-xs text-ink-3", children: `Sent; ${Math.round((rep.edit_ratio || 0) * 100)}% changed from the draft` }),
+        ] }),
+        s.jsx("div", { className: "text-xs text-ink-3", children: `Draft ${rep.draft_version} · ${rep.model || ""} · prompt ${rep.prompt_version || ""}` }),
+      ] }),
+      err && s.jsx("p", { className: "mt-1 text-xs text-crit", children: err }),
     ],
   });
 }

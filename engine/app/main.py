@@ -24,6 +24,7 @@ from .resolution import router as resolution_router
 from .ui_bridge import router as bridge_router
 from .run_mode import router as run_mode_router
 from .flags import router as flags_router
+from .query_engine import router as query_engine_router
 
 app = FastAPI(title="Aeternix Claims Engine", version="0.1.0")
 from .access_log import AccessLog
@@ -55,6 +56,7 @@ app.include_router(resolution_router)
 app.include_router(bridge_router)
 app.include_router(run_mode_router)
 app.include_router(flags_router)
+app.include_router(query_engine_router)
 
 
 @app.get("/health")
