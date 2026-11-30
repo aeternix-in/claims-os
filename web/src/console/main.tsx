@@ -130,7 +130,10 @@ function ImportView({ id, back, tab, setTab }: { id: string; back: () => void; t
       <div className="mb-3 flex items-center gap-3"><h1 className="font-serif text-[26px]">{imp.filename}</h1><Status s={imp.status} /></div>
       {imp.status === 'needs_mapping' && <Mapping imp={imp} done={reload} />}
       {!['built', 'needs_mapping'].includes(imp.status) && (
-        <div className="card mb-4 p-4 text-[13px]">{imp.jobs.map((j: any, k: number) => <div key={k}>{j.kind} — {j.status}{j.error ? `: ${j.error}` : ''}</div>)}</div>)}
+        <div className="card mb-4 p-4 text-[13px]">
+          {imp.progress?.total > 0 && <Bar done={imp.progress.done} total={imp.progress.total} label="files read" />}
+          {imp.jobs.map((j: any, k: number) => <div key={k}>{STEP[j.kind] ?? j.kind}: {j.status}{j.error ? ` (${j.error})` : ''}</div>)}
+        </div>)}
       {s && <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
         <Tile label="Claims" value={s.claims} sub={`${s.complete} with a complete outcome`} />
         <Tile label="Deducted" value={rs(s.deducted)} sub={`${rs(s.preventable_deducted)} preventable`} />
@@ -140,7 +143,7 @@ function ImportView({ id, back, tab, setTab }: { id: string; back: () => void; t
       {imp.status === 'built' && <>
         <div className="mb-3 flex gap-1 border-b">{['claims', 'review', 'labelling', 'replay'].map((t) =>
           <button key={t} onClick={() => setTab(t)} className={`px-3 py-2 text-[14px] capitalize ${tab === t ? 'border-b-2 border-ink font-medium' : 'text-ink-3'}`}>{t === 'replay' ? 'Replay runs' : t}</button>)}</div>
-        {tab === 'claims' && <Claims id={id} />}
+        {tab === 'claims' && <Claims id={id} toReview={() => setTab('review')} />}
         {tab === 'review' && <Review id={id} onChange={reload} />}
         {tab === 'replay' && <Runs id={id} />}
         {tab === 'labelling' && <Labelling id={id} />}
@@ -149,11 +152,26 @@ function ImportView({ id, back, tab, setTab }: { id: string; back: () => void; t
   );
 }
 
+const STEP: Record<string, string> = {
+  'replay.unpack': 'Unpack the bundle', 'replay.parse_register': 'Read the register', 'replay.ingest': 'Read every document',
+  'replay.link': 'Link documents to claims', 'replay.outcomes': 'Build outcomes (letters, register, bank)', 'replay.report': 'Write the report',
+};
+
+function Bar({ done, total, label }: { done: number; total: number; label: string }) {
+  const p = total ? Math.round((done / total) * 100) : 0;
+  return (
+    <div className="mb-3">
+      <div className="mb-1 flex justify-between text-[12px] text-ink-3"><span>{done} of {total} {label}</span><span>{p}%</span></div>
+      <div style={{ height: 8, background: '#e7e5e4', borderRadius: 4 }}><div style={{ width: `${p}%`, height: 8, background: '#1c1917', borderRadius: 4, transition: 'width .4s' }} /></div>
+    </div>
+  );
+}
+
 function Tile({ label, value, sub }: { label: string; value: any; sub?: string }) {
   return <div className="card p-4"><div className="label">{label}</div><div className="num text-[22px]">{value}</div>{sub && <div className="text-[12px] text-ink-3">{sub}</div>}</div>;
 }
 
-function Claims({ id }: { id: string }) {
+function Claims({ id, toReview }: { id: string; toReview: () => void }) {
   const { data, err } = useLoad<any[]>(() => call(`/imports/${id}/cases`), [id]);
   return (
     <div className="card overflow-x-auto"><Err msg={err} />
@@ -163,7 +181,8 @@ function Claims({ id }: { id: string }) {
           <tr key={c.id}><td className="px-3 py-2 font-mono">{c.claim_no}</td><td className="px-3">{c.patient}</td><td className="px-3">{c.payer}</td>
             <td className="px-3">{day(c.admitted_at)}</td><td className="num px-3">{rs(c.billed_amount)}</td><td className="num px-3">{rs(c.settled)}</td>
             <td className="num px-3">{rs(c.deducted)}</td><td className="num px-3">{rs(c.received)}</td><td className="px-3">{c.documents}</td>
-            <td className="px-3 text-[12px]">{c.conflicts ? <span className="text-red-700">conflict</span> : c.low_links ? <span className="text-accent">check link</span> : c.complete ? '' : 'incomplete'}</td></tr>))}</tbody></table>
+            <td className="px-3 text-[12px]">{c.conflicts ? <button className="text-red-700 underline" onClick={toReview}>conflict: resolve</button>
+              : c.low_links ? <button className="text-accent underline" onClick={toReview}>check link</button> : c.complete ? '' : 'incomplete'}</td></tr>))}</tbody></table>
     </div>
   );
 }
@@ -531,7 +550,9 @@ function Runs({ id }: { id: string }) {
         <div key={r.id}>
           <button className="flex w-full items-center gap-4 px-4 py-3 text-left text-[13px] hover:bg-surface-2" onClick={() => setOpen(open === r.id ? null : r.id)}>
             <span className="font-mono">{r.id.slice(0, 8)}</span><span>{day(r.created_at)}</span><span className="text-ink-3">code {String(r.commit_sha).slice(0, 8)} · rules {r.rulebook}</span>
-            <span className="flex-1" />{r.frozen ? <span className="rounded bg-good-soft px-2 py-0.5 text-good">frozen · holdout {pct(r.holdout_catch)}</span> : <Status s={r.status} />}
+            <span className="flex-1" />
+            {r.status === 'running' && <span className="w-48"><Bar done={r.claims_done} total={r.dev + r.holdout} label="claims" /></span>}
+            {r.frozen ? <span className="rounded bg-good-soft px-2 py-0.5 text-good">frozen · holdout {pct(r.holdout_catch)}</span> : <Status s={r.status} />}
           </button>
           {open === r.id && r.status === 'done' && <RunView id={r.id} onChange={reload} />}
         </div>))}

@@ -42,6 +42,8 @@ from .auth import User, current_user
 from .db import tx
 
 router = APIRouter(tags=["replay"])
+INGEST_BATCH = 20          # files per job: each batch commits, so progress is visible and a failure redoes one batch
+RUN_BATCH = 5              # claims per job in a Replay run
 IST = timezone(timedelta(hours=5, minutes=30))
 
 # ---------------------------------------------------------------- register mapping
@@ -207,8 +209,17 @@ def get_import(import_id: str, user: User = Depends(current_user)):
         imp = c.execute("select * from imports where id=%s and hospital_id=%s", (import_id, user.hospital_id)).fetchone()
         if not imp:
             raise HTTPException(404, "Import not found")
-        imp["jobs"] = c.execute("""select kind, status, attempts, error from jobs where hospital_id=%s and payload->>'import_id'=%s
-                                   order by id""", (user.hospital_id, import_id)).fetchall()
+        jl = c.execute("""select kind, status, attempts, error from jobs where hospital_id=%s and payload->>'import_id'=%s
+                          order by id""", (user.hospital_id, import_id)).fetchall()
+        steps: dict = {}
+        for j in jl:                               # one line per step (ingest runs as many batch jobs)
+            prev = steps.get(j["kind"])
+            if not prev or prev["status"] == "done":
+                steps[j["kind"]] = j
+        imp["jobs"] = list(steps.values())
+        imp["progress"] = c.execute("""select count(*) filter (where kind in ('document','bank_statement')) as total,
+                                       count(*) filter (where kind in ('document','bank_statement') and status <> 'new') as done
+                                       from import_files where import_id=%s""", (import_id,)).fetchone()
         if imp["status"] == "needs_mapping":
             f = c.execute("select path from import_files where import_id=%s and kind='register' limit 1", (import_id,)).fetchone()
             raw = zipfile.ZipFile(io.BytesIO(storage.get_bytes(imp["storage_path"]))).read(f["path"])
@@ -356,8 +367,9 @@ def ingest(c, job):
     hid = imp["hospital_id"]
     c.execute("update imports set status='ingesting' where id=%s", (imp["id"],))
     done = failed = credits = 0
-    for f in c.execute("select * from import_files where import_id=%s and status='new' and kind in ('document','bank_statement') order by path",
-                       (imp["id"],)).fetchall():
+    batch = c.execute("""select * from import_files where import_id=%s and status='new' and kind in ('document','bank_statement')
+                         order by kind desc, path limit %s""", (imp["id"], INGEST_BATCH)).fetchall()
+    for f in batch:
         data = z.read(f["path"])
         try:
             if f["kind"] == "bank_statement":
@@ -402,8 +414,14 @@ def ingest(c, job):
         except Exception as e:                     # noqa: BLE001 - one bad file never stops the import
             c.execute("update import_files set status='failed', error=%s where id=%s", (str(e)[:300], f["id"]))
             failed += 1
+    left = c.execute("""select count(*) n from import_files where import_id=%s and status='new' and kind in ('document','bank_statement')""",
+                     (imp["id"],)).fetchone()["n"]
+    if left:                                       # the next batch is its own job (and its own transaction)
+        jobs.enqueue(c, hospital_id=str(imp["hospital_id"]), engine="replay", kind="replay.ingest", payload={"import_id": str(imp["id"])},
+                     run_mode="replay", key=f"ingest:{imp['id']}:{left}")
+        return {"documents": done, "failed": failed, "credits": credits, "left": left}
     _next(c, imp, "import.ingested", "ingested")
-    return {"documents": done, "failed": failed, "credits": credits}
+    return {"documents": done, "failed": failed, "credits": credits, "left": 0}
 
 
 # ---------------------------------------------------------------- linking
@@ -893,7 +911,10 @@ def run_claims(c, job):
     hid = str(run["hospital_id"])
     sysuser = User(id="00000000-0000-0000-0000-000000000000", hospital_id=hid, role="admin", full_name="Replay")
     n = 0
-    for case in c.execute("select id, admitted_at, discharged_at from cases where import_id=%s order by admitted_at", (run["import_id"],)).fetchall():
+    todo = c.execute("""select id, admitted_at, discharged_at from cases cs where import_id=%s and not exists
+                        (select 1 from replay_predictions p where p.run_id=%s and p.case_id=cs.id) order by admitted_at limit %s""",
+                     (run["import_id"], run["id"], RUN_BATCH)).fetchall()
+    for case in todo:
         for cp, at in cursors(c, case).items():
             s = checks.run(c, str(case["id"]), sysuser, STAGE_AT[cp], trigger="replay", as_of=at, persist=False)
             flags = [{"rule_id": r["rule_id"], "level": r["level"], "severity": r.get("severity"),
@@ -906,6 +927,12 @@ def run_claims(c, job):
                          values (%s,%s,%s,%s,%s,%s,%s,%s) on conflict do nothing""",
                       (run["id"], hid, case["id"], cp, at, Jsonb(flags), rupees, Jsonb({**s.get("_seen", {}), "events": events})))
             n += 1
+    left = c.execute("""select count(*) n from cases cs where import_id=%s and not exists
+                        (select 1 from replay_predictions p where p.run_id=%s and p.case_id=cs.id)""", (run["import_id"], run["id"])).fetchone()["n"]
+    if left:
+        jobs.enqueue(c, hospital_id=hid, engine="replay", kind="replay.run_claims", payload={"run_id": str(run["id"])},
+                     run_mode="replay", key=f"run:{run['id']}:{left}")
+        return {"predictions": n, "left": left}
     # outcome rows for the knowledge loop: each deduction predicted or missed at final filing (latest run wins)
     from . import knowledge
     for p in c.execute("""select case_id, flags from replay_predictions where run_id=%s and checkpoint='final_filed'""", (run["id"],)).fetchall():
@@ -1294,6 +1321,7 @@ def list_runs(import_id: str | None = None, user: User = Depends(current_user)):
     with tx() as c:
         return c.execute("""select r.id, r.import_id, i.filename, r.status, r.frozen, r.frozen_at, r.commit_sha, r.rulebook, r.created_at,
                             jsonb_array_length(r.split->'dev') as dev, jsonb_array_length(r.split->'holdout') as holdout,
+                            (select count(distinct case_id) from replay_predictions p where p.run_id=r.id) as claims_done,
                             r.metrics->'final_filed'->'catch_rate_rupees' as holdout_catch
                             from replay_runs r join imports i on i.id=r.import_id
                             where r.hospital_id=%s and (%s::uuid is null or r.import_id=%s::uuid) order by r.created_at desc""",
