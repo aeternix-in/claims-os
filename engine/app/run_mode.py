@@ -19,6 +19,14 @@ from .db import tx
 MODES = ("replay", "shadow", "assist")
 SEND_ALLOWED = {"assist"}
 
+# Written exceptions to "nothing is sent in shadow" (docs/DECISIONS.md, D-001, 30 Nov 2026). These are operational
+# messages to the person who just acted, not engine output: no verdict, flag, draft or claim content. They are
+# allowed in shadow and assist, never in replay, and every one is logged like any other send.
+SHADOW_EXCEPTIONS = {
+    "receipt": "acknowledges a document the person just sent (\"Added 2 documents to claim ...\")",
+    "login_code": "the one-time code the person asked for to open a claim card",
+}
+
 
 class OutboundRefused(HTTPException):
     def __init__(self, mode: str, channel: str, kind: str):
@@ -39,11 +47,13 @@ def default_mode(c, hospital_id: str) -> str:
 def guard(c, *, hospital_id: str, case_id: str | None, channel: str, kind: str, mode: str | None = None) -> None:
     """Raise OutboundRefused unless the claim's run mode allows sending. Always logs the attempt."""
     m = mode or (mode_of(c, case_id) if case_id else default_mode(c, hospital_id))
-    ok = m in SEND_ALLOWED
+    exception = m == "shadow" and kind in SHADOW_EXCEPTIONS
+    ok = m in SEND_ALLOWED or exception
     with tx() as own:          # its own transaction: a refusal stays on record even when the caller rolls back
         own.execute("""insert into outbound_log (hospital_id, case_id, run_mode, channel, kind, allowed, reason)
                        values (%s,%s,%s,%s,%s,%s,%s)""",
-                    (hospital_id, case_id, m, channel, kind, ok, None if ok else f"run_mode={m}"))
+                    (hospital_id, case_id, m, channel, kind, ok,
+                     "shadow exception D-001" if exception else (None if ok else f"run_mode={m}")))
     if not ok:
         raise OutboundRefused(m, channel, kind)
 

@@ -125,3 +125,22 @@ def test_flags_tasks_fixes_and_access_log(env):
     assert not any(doc["patient"]["name"].split()[0] in r["path"] for r in rows)
     with pytest.raises(Exception):
         raw.execute("delete from access_log where case_id=%s", (cid,))
+
+
+def test_shadow_exceptions_are_written_and_limited(env):
+    """D-001: only receipts and login codes pass in shadow; nothing passes in replay; everything else is refused."""
+    from app import run_mode
+    from app.db import tx
+    c, raw, H = env
+    assert set(run_mode.SHADOW_EXCEPTIONS) == {"receipt", "login_code"}
+    hid = raw.execute("select hospital_id from profiles limit 1").fetchone()["hospital_id"]
+    with tx() as cx:
+        for kind in ("receipt", "login_code"):
+            run_mode.guard(cx, hospital_id=str(hid), case_id=None, channel="whatsapp", kind=kind, mode="shadow")
+            with pytest.raises(run_mode.OutboundRefused):
+                run_mode.guard(cx, hospital_id=str(hid), case_id=None, channel="whatsapp", kind=kind, mode="replay")
+        for kind in ("verdict", "clock_alert", "digest", "draft_reply", "filing"):
+            with pytest.raises(run_mode.OutboundRefused):
+                run_mode.guard(cx, hospital_id=str(hid), case_id=None, channel="whatsapp", kind=kind, mode="shadow")
+    r = raw.execute("""select reason from outbound_log where kind='receipt' and run_mode='shadow' and allowed order by id desc limit 1""").fetchone()
+    assert r["reason"] == "shadow exception D-001"

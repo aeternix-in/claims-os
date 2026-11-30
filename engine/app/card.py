@@ -241,11 +241,12 @@ def send_code(token: str):
         code = f"{secrets.randbelow(10**6):06d}"
         c.execute("""insert into card_sessions (link_id, otp_hash, otp_expires, otp_sent) values (%s,%s, now() + make_interval(mins => %s), 1)""",
                   (link_id, _h(link_id + code), OTP_MINUTES))
-        # a login code is not engine output: it goes in every live mode (logged), never as a verdict
-        c.execute("""insert into outbound_log (hospital_id, case_id, run_mode, channel, kind, allowed, reason)
-                     values (%s,%s,'assist','whatsapp','login_code',true,'claim card sign-in')""", (l["hospital_id"], l["case_id"]))
-        whatsapp.send(c, hospital_id=str(l["hospital_id"]), to=l["address"], template="aeternix_login_code", params=[code],
-                      kind="login_code", case_id=None, mode="assist")
+        # the guard decides by the claim's run mode; a login code is a written shadow exception (D-001), never sent in replay
+        try:
+            whatsapp.send(c, hospital_id=str(l["hospital_id"]), to=l["address"], template="aeternix_login_code", params=[code],
+                          kind="login_code", case_id=str(l["case_id"]))
+        except HTTPException:
+            return _back(token, msg="This claim is not live, so no code can be sent.")
     return _back(token, ok="Code sent on WhatsApp. It works for 10 minutes.")
 
 

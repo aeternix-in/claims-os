@@ -283,14 +283,13 @@ def send(c, *, hospital_id: str, to: str, template: str, params: list[str], kind
 
 def reply(c, hospital_id: str, to: str, text: str, *, case_id: str | None) -> dict | None:
     """A free-text receipt or question to the person who just wrote to us, only inside the 24-hour window they opened
-    (Meta's rule). Receipts are operational, not engine output, so they go in shadow too (logged); never in replay."""
+    (Meta's rule). Allowed in shadow by the written exception D-001; never in replay."""
     if not _window_open(c, hospital_id, to):
         return None
-    if case_id and run_mode.mode_of(c, case_id) == "replay":
+    try:                                           # a written shadow exception (run_mode.SHADOW_EXCEPTIONS); never in replay
+        run_mode.guard(c, hospital_id=hospital_id, case_id=case_id, channel="whatsapp", kind="receipt")
+    except run_mode.OutboundRefused:
         return None
-    c.execute("""insert into outbound_log (hospital_id, case_id, run_mode, channel, kind, allowed, reason)
-                 values (%s,%s,%s,'whatsapp','receipt',true,'reply to the sender')""",
-              (hospital_id, case_id, run_mode.mode_of(c, case_id) if case_id else run_mode.default_mode(c, hospital_id)))
     ext, err = _post({"messaging_product": "whatsapp", "to": to.lstrip("+"), "type": "text", "text": {"body": text[:4000]}})
     return dict(c.execute("""insert into outbound_messages (hospital_id, case_id, channel, to_address, kind, body, external_id, status, error)
                              values (%s,%s,'whatsapp',%s,'reply',%s,%s,%s,%s) returning id, external_id, status""",
