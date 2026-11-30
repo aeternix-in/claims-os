@@ -4,7 +4,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
 from . import adjudicate as adj
-from . import scrubber
+from . import scrubber, preflight, clinical_defence
 from .auth import User, current_user
 from .billing import _context, _f
 from .db import tx
@@ -40,17 +40,26 @@ def run(c, case_id: str, user: User, stage: str, trigger: str = "manual") -> dic
     patient = c.execute("select full_name from patients where id=%s", (row["patient_id"],)).fetchone()
     results = scrubber.run_checks(stage, row, payer["kind"] if payer else "insurer", docs, fields, audit,
                                   (payer or {}).get("rules") or {}, patient["full_name"])
+    defence = c.execute("select * from clinical_defence_runs where case_id=%s order by id desc limit 1", (case_id,)).fetchone()
+    now = c.execute("select hash from claim_versions where case_id=%s order by version desc limit 1", (case_id,)).fetchone()
+    results += clinical_defence.as_flags(defence, now["hash"] if now else None)
     clear = {r["rule_id"]: r for r in c.execute(
         "select rule_id, note, cleared_name, cleared_role, created_at from check_clearances where case_id=%s and stage=%s",
         (case_id, stage)).fetchall()}
     summary = scrubber.summarise(results, clear)
     summary["stage"] = stage
+    preflight.enrich(summary, audit, (payer or {}).get("rules") or {})
     for r in summary["results"]:
         for k in ("id",):
             r.pop(k, None)
     c.execute("insert into check_runs (hospital_id, case_id, stage, status, summary, run_by, trigger) values (%s,%s,%s,%s,%s,%s,%s)",
               (user.hospital_id, case_id, stage, summary["status"], Jsonb(summary, dumps=_dumps), user.id, trigger))
     return summary
+
+
+def _json_safe(o):
+    import json
+    return json.loads(json.dumps(o, default=str))
 
 
 def _dumps(o):
@@ -69,7 +78,9 @@ def gate(case_id: str, user: User, event: str) -> None:
     if s["blocked"]:
         raise HTTPException(422, {"code": "preflight_blocked",
                                   "message": f"Pre-flight check: {s['red']} red, {s['amber_open']} amber to clear before submitting",
-                                  "summary": s})
+                                  "summary": _json_safe(s)})
+    from .resolution import signoff_gate   # local import: resolution imports this module
+    signoff_gate(case_id, user, stage)
 
 
 @router.post("/cases/{case_id}/checks")

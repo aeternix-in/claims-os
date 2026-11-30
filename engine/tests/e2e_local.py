@@ -1,7 +1,7 @@
 """End-to-end run of step 5 against a local Postgres (see README).
 Usage, from engine/:  python tests/e2e_local.py "postgresql://postgres@localhost/ax" ./.storage"""
 import os, sys, time, jwt
-os.environ.update(SUPABASE_URL="http://x", DATABASE_URL=sys.argv[1], SUPABASE_JWT_SECRET="test-secret", LOCAL_STORAGE_DIR=sys.argv[2])
+os.environ.update(SUPABASE_URL="http://x", DATABASE_URL=sys.argv[1], SUPABASE_JWT_SECRET="test-secret", SIGNOFF_REQUIRED="false", LOCAL_STORAGE_DIR=sys.argv[2])
 sys.path.insert(0, ".")
 import psycopg
 from psycopg.rows import dict_row

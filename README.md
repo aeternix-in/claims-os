@@ -315,6 +315,22 @@ raises confidence; disagreeing, or a value failing a check (date, amount, ICD-10
 *wrong but confident* (corrected by a person despite high confidence), the number to watch. If the AI reader fails, the
 pattern reader's fields are kept and `documents.ai_status` says why.
 
+### Pre-flight, clinical defence, resolution, sign-off (engines 3 and 4)
+- `app/preflight.py`: every non-green flag gets a family, rupees at stake (only where the bill arithmetic gives a number),
+  a query/cut likelihood (draft priors, `priors-draft-2026.11`, until Engine 7 learns each payer's rates) and who acts.
+  The claim gets an overall query risk, money at stake, a rulebook fingerprint (`rb-…`, changes with any rule file, the
+  scrubber or the payer's rulebook) and `is_green`: nothing blocks and query risk is under the payer's
+  `query_risk_threshold` (default 35%).
+- `app/clinical_defence.py`: four fixed questions (draft wording, pending clinical review) answered by the large model
+  from the record. Quotes are checked against the documents; a quote not found is dropped and an answer with no verified
+  quote can't be "supported". Weak answers become amber clinical flags (`defence.q1..q4`) for the treating doctor.
+  `POST/GET /cases/{id}/clinical-defence`.
+- `app/resolution.py`: safe fixes (money and paperwork only; a guard and a test stop any fix touching a clinical fact),
+  applied on request, re-checked up to 4 passes; the rest routed to desk or doctor. `GET /cases/{id}/resolution`,
+  `POST /cases/{id}/resolve {apply:[rule_id]}`. **Sign-off** `POST /cases/{id}/signoff`: refused while blocked; above
+  the risk threshold it needs a reason; it records the claim version's hash, and filing is refused if the claim changed
+  after sign-off (`SIGNOFF_REQUIRED=true` by default; the old e2e scripts set it false).
+
 ### Claim versions (engine/app/versions.py)
 Every change to a case writes an immutable version (full snapshot, diff, hash chained to the previous one). The version a
 filing produces (`submit_preauth`, `request_final_auth`, `submit_claim`) is locked. API: `GET /cases/{id}/versions`,

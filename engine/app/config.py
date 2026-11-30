@@ -22,7 +22,8 @@ class Settings(BaseSettings):
     model_mid: str = "gemini-3.5-flash"
     model_large: str = "gemini-3.1-pro-preview"
     model_embed: str = "gemini-embedding-001"
-    gateway_log_strict: bool = False                # true = a failed model_calls insert raises
+    gateway_log_strict: bool = False
+    signoff_required: bool = True                   # filing needs a named sign-off on the exact claim version                # true = a failed model_calls insert raises
 
 
 @lru_cache

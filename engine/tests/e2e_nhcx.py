@@ -3,7 +3,7 @@ Usage, from engine/:  python tests/e2e_nhcx.py "postgresql://postgres@localhost/
 """Our engine <-> nhcx-mock, in-process, on Postgres. argv: db_url storage_dir mode(plain|jwe) keys_dir"""
 import os, sys, time, io, json
 DB, STORE, MODE, KEYS = sys.argv[1:5]
-os.environ.update(SUPABASE_URL="http://x", DATABASE_URL=DB, SUPABASE_JWT_SECRET="test-secret", LOCAL_STORAGE_DIR=STORE,
+os.environ.update(SUPABASE_URL="http://x", DATABASE_URL=DB, SUPABASE_JWT_SECRET="test-secret", SIGNOFF_REQUIRED="false", LOCAL_STORAGE_DIR=STORE,
                   NHCX_ENABLED="true", AETERNIX_ENVELOPE_MODE=MODE, NHCX_MOCK_ENVELOPE_MODE=MODE, AETERNIX_KEYS_DIR=KEYS,
                   NHCX_MOCK_KEYS_DIR=KEYS, AETERNIX_DEMO_MODE="true", AETERNIX_NHCX_BASE_URL="http://mock", AETERNIX_AUTH_MODE="static",
                   AETERNIX_KEY_SOURCE="files", NHCX_MOCK_CALLBACK_BASE_URL="http://engine", NHCX_MOCK_CALLBACK_DELAY_SECONDS="0",
