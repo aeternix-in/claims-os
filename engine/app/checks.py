@@ -39,7 +39,8 @@ def run(c, case_id: str, user: User, stage: str, trigger: str = "manual") -> dic
     payer = c.execute("select kind, rules from payers where id=%s", (row["payer_id"],)).fetchone()
     patient = c.execute("select full_name from patients where id=%s", (row["patient_id"],)).fetchone()
     results = scrubber.run_checks(stage, row, payer["kind"] if payer else "insurer", docs, fields, audit,
-                                  (payer or {}).get("rules") or {}, patient["full_name"])
+                                  (payer or {}).get("rules") or {}, patient["full_name"],
+                                  checklist=row.get("ui_checklist"))
     defence = c.execute("select * from clinical_defence_runs where case_id=%s order by id desc limit 1", (case_id,)).fetchone()
     now = c.execute("select hash from claim_versions where case_id=%s order by version desc limit 1", (case_id,)).fetchone()
     results += clinical_defence.as_flags(defence, now["hash"] if now else None)

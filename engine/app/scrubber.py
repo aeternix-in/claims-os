@@ -50,8 +50,12 @@ def _parse_date(s: str) -> date | None:
     return None
 
 
+STAGE_ORDER = {"preauth": 0, "discharge": 1, "claim": 2, "settlement": 3}
+
+
 def run_checks(stage: str, case: dict, payer_kind: str, docs: list[dict], fields: list[dict],
-               audit: dict | None, rules: dict, patient_name: str, today: date | None = None) -> list[dict]:
+               audit: dict | None, rules: dict, patient_name: str, today: date | None = None,
+               checklist: list[dict] | None = None) -> list[dict]:
     """
     case:   cases row (+ procedure_id, room_category, admitted_at, discharged_at, icd10, provisional_dx)
     docs:   [{id, doc_type, filename, text}]
@@ -66,9 +70,22 @@ def run_checks(stage: str, case: dict, payer_kind: str, docs: list[dict], fields
     out: list[dict] = []
     have = {d["doc_type"] for d in docs}
 
-    # 1. required documents
-    req = list(p["required_documents"].get(stage, []))
-    if stage == "claim":
+    # 1. required documents. A claim from the product carries its own checklist (the UI's, per payer and
+    # procedure); judge against that. Otherwise use the payer-kind pack.
+    if checklist is not None:
+        upto = STAGE_ORDER.get(stage, 2)
+        for item in checklist:
+            if not item.get("required") or STAGE_ORDER.get(item.get("stage"), 0) > upto:
+                continue
+            ok = bool(item.get("attached")) or item.get("type") in have and item.get("type") != "other"
+            out.append(_r(f"doc.{item['code']}", "green" if ok else "red",
+                          f"{item['label']}: {'attached' if ok else 'missing'}",
+                          source="Hospital checklist for this payer and procedure",
+                          fix="" if ok else "Upload it on the claim's Documents tab"))
+        req = []
+    else:
+        req = list(p["required_documents"].get(stage, []))
+    if stage == "claim" and checklist is None:
         if proc and proc.get("surgical"):
             req += p["required_documents"].get("claim_if_surgical", [])
         implants_billed = bool(audit and any(c == "implants" for c in (audit.get("_categories") or [])))

@@ -21,6 +21,7 @@ from .gateway import router as gateway_router
 from .versions import router as versions_router
 from .clinical_defence import router as defence_router
 from .resolution import router as resolution_router
+from .ui_bridge import router as bridge_router
 
 app = FastAPI(title="Aeternix Claims Engine", version="0.1.0")
 app.add_middleware(CORSMiddleware,
@@ -43,6 +44,7 @@ app.include_router(gateway_router)
 app.include_router(versions_router)
 app.include_router(defence_router)
 app.include_router(resolution_router)
+app.include_router(bridge_router)
 
 
 @app.get("/health")

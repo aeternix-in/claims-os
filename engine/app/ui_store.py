@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from .auth import User, current_user
 from .db import tx
+from . import ui_bridge
 
 router = APIRouter(prefix="/ui", tags=["live UI"])
 WRITE_ROLES = {"desk", "doctor", "accounts", "owner", "admin"}
@@ -128,4 +129,6 @@ def put_claim(claim_id: str, body: ClaimIn, user: User = Depends(current_user)):
         c.execute("""insert into ui_claim_log (hospital_id, claim_id, version, actor_id, actor_role, events_added)
                      values (%s,%s,%s,%s,%s,%s)""",
                   (user.hospital_id, claim_id, r["version"], user.id, user.role, Jsonb(added, dumps=_dumps)))
-    return {"version": r["version"]}
+        bridged = ui_bridge.sync_claim_safely(c, hospital_id=user.hospital_id, ui_claim_id=claim_id,
+                                              actor_id=user.id, actor_role=user.role)
+    return {"version": r["version"], "case_id": bridged["case_id"] if bridged else None}

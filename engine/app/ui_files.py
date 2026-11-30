@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from psycopg.types.json import Jsonb
 
-from . import intake, storage
+from . import intake, reader, storage, ui_bridge
 from .auth import User, current_user
 from .db import tx
 
@@ -50,17 +50,26 @@ async def upload(claim_id: str = Form(...), doc_id: str = Form(...), file: Uploa
         result = intake.ReadResult(pages=[], method="unreadable", doc_type="other")
     path = f"{user.hospital_id}/ui/{digest[:2]}/{digest}"
     storage.put(path, data, mime)
-    fields = [f.__dict__ for f in result.fields]
+    with tx() as c:
+        case_id = ui_bridge.case_for(c, user.hospital_id, claim_id)
+    merged, ai_status, ai_type = reader.read_fields(result, data, mime, hospital_id=user.hospital_id, case_id=case_id,
+                                                    actor_id=user.id)          # model call: outside the transaction
+    fields = [{**m.__dict__, "needs_review": m.needs_review} for m in merged]
+    doc_type = ai_type if result.doc_type == "other" and ai_type else result.doc_type
     with tx() as c:
         row = c.execute("""insert into ui_files (hospital_id, claim_id, doc_id, sha256, storage_path, filename, mime, size_bytes,
-                           pages, read_method, doc_type, text, fields, uploaded_by)
-                           values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-                           returning id, filename, mime, size_bytes, pages, read_method, doc_type, created_at""",
+                           pages, read_method, doc_type, text, fields, uploaded_by, ai_status)
+                           values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                           returning id, filename, mime, size_bytes, pages, read_method, doc_type, created_at, ai_status""",
                         (user.hospital_id, claim_id, doc_id, digest, path, file.filename or "file", mime, len(data),
-                         len(result.pages), result.method, result.doc_type, "\f".join(result.pages)[:500_000],
-                         Jsonb(fields), user.id)).fetchone()
+                         len(result.pages), result.method, doc_type, "\f".join(result.pages)[:500_000],
+                         Jsonb(fields), user.id, ai_status)).fetchone()
+        ui_bridge.sync_claim_safely(c, hospital_id=user.hospital_id, ui_claim_id=claim_id, actor_id=user.id, actor_role=user.role)
+    to_check = sum(1 for f in fields if f["needs_review"])
     summary = ", ".join(f"{FIELD_LABELS.get(f['name'], f['name'])} {f['value']}" for f in fields[:4])
-    return {"file": row, "fields": fields, "summary": summary}
+    if to_check:
+        summary += f" ({to_check} to check against the page)"
+    return {"file": row, "fields": fields, "summary": summary, "to_check": to_check, "ai_status": ai_status}
 
 
 def _latest(c, user: User, doc_id: str):
