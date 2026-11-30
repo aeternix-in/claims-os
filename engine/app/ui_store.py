@@ -118,6 +118,8 @@ def put_claim(claim_id: str, body: ClaimIn, user: User = Depends(current_user)):
                 for a, b in zip(old_events, new_events)):
             raise HTTPException(422, {"code": "history_changed", "message": "A claim's earlier events cannot be changed or removed"})
         added = new_events[len(old_events):]
+        # sending to the payer needs a current named sign-off (engine 4); checked before anything is written
+        ui_bridge.filing_gate(c, user.hospital_id, claim_id, cur["doc"].get("stage") if cur else None, body.doc.get("stage"))
         doc = Jsonb(body.doc, dumps=_dumps)
         if cur:
             r = c.execute("""update ui_claims set doc=%s, version=version+1, stage=%s, updated_at=now(), updated_by=%s

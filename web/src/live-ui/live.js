@@ -111,6 +111,7 @@ export function makeLive(ui) {
           })).version;
         } catch (e) {
           if (e.status === 409 || e.code === "history_changed") await live.reloadClaim(id, e.message);
+          else if (e.code === "signoff_missing" || e.code === "signoff_stale") await live.reloadClaim(id, e.message);
           else throw e;
         }
       }
@@ -213,6 +214,25 @@ export function makeLive(ui) {
       async remove(docId) {
         try { await call(`/ui/files/by-doc/${encodeURIComponent(docId)}`, { method: "DELETE" }); } catch {}
       },
+    },
+
+    // Aeternix engines on this claim (pre-flight, reading, clinical defence, sign-off). The claim is bridged on every save.
+    engine: {
+      // wait until every change is saved (and so bridged) before asking the engine about a claim
+      async settle() { live.flush(); await queue; },
+      view: (claimId) => call(`/ui/engine/${encodeURIComponent(claimId)}`),
+      canFile: (claimId, stage) => call(`/ui/engine/${encodeURIComponent(claimId)}/can-file?stage=${stage}`),
+      plan: (caseId, stage) => call(`/cases/${caseId}/resolution${stage ? `?stage=${stage}` : ""}`),
+      fix: (caseId, stage, ruleId) => call(`/cases/${caseId}/resolve`, { method: "POST", body: JSON.stringify({ stage, apply: [ruleId] }) }),
+      clear: (caseId, stage, ruleId, note) =>
+        call(`/cases/${caseId}/checks/${encodeURIComponent(ruleId)}/clear`, { method: "POST", body: JSON.stringify({ stage, note }) }),
+      signoff: (caseId, stage, acceptRisk) =>
+        call(`/cases/${caseId}/signoff`, { method: "POST", body: JSON.stringify({ stage, accept_risk: acceptRisk || null }) }),
+      defence: (caseId) => call(`/cases/${caseId}/clinical-defence`),
+      runDefence: (caseId) => call(`/cases/${caseId}/clinical-defence`, { method: "POST" }),
+      fields: (caseId) => call(`/cases/${caseId}/documents`),
+      confirmField: (fieldId, value) => call(`/fields/${fieldId}/confirm`, { method: "POST", body: JSON.stringify(value == null ? {} : { value }) }),
+      versions: (caseId) => call(`/cases/${caseId}/versions`),
     },
 
     async signOut() {

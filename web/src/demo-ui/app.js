@@ -14739,7 +14739,8 @@ function am(e, t) {
     n.estimate = { total: r, byCategory: t, at: i };
   });
 }
-function u1(e, t) {
+function u1(e, t, signed) {
+  if (LIVE && !signed) return liveFiling(e, "preauth", "pre-auth", () => u1(e, t, !0)); /* Aeternix: named sign-off first */
   de(e, (n, a, i, r) => {
     (n.channel = t), n.policyCheckedAt || au(n, a, i - 1e3, r), ax(n, a, i, r);
   }),
@@ -14827,7 +14828,8 @@ function f1(e) {
       );
   });
 }
-function x1(e) {
+function x1(e, signed) {
+  if (LIVE && !signed) return liveFiling(e, "discharge", "final bill", () => x1(e, !0)); /* Aeternix: named sign-off first */
   de(e, (t, n, a, i) => rx(t, n, a, i)),
     G({
       tone: "info",
@@ -14839,7 +14841,8 @@ function x1(e) {
 function y1(e, t) {
   Ta("Patient discharged", () => de(e, (n, a, i, r) => lx(n, a, i, r, t)));
 }
-function g1(e, t) {
+function g1(e, t, signed) {
+  if (LIVE && !signed) return liveFiling(e, "claim", "claim file", () => g1(e, t, !0)); /* Aeternix: named sign-off first */
   de(e, (n, a, i, r) => ox(n, a, i, r, t)),
     G({ tone: "info", title: "Claim file submitted", claimId: e });
 }
@@ -25585,6 +25588,7 @@ function Vk({ c: e, tab: t }) {
         label: "Documents",
         badge: s.jsx(dm, { n: c, tone: "warn" }),
       },
+      ...(LIVE ? [{ value: "preflight", label: "Pre-flight" }] : []), /* Aeternix: engine pre-flight, live mode only */
       { value: "preauth", label: "Pre-auth" },
       { value: "bill", label: "Bill and discharge" },
       {
@@ -25736,6 +25740,7 @@ function Vk({ c: e, tab: t }) {
                     t === "timeline" && s.jsx(sk, { c: e }),
                     t === "policy" && s.jsx(rk, { c: e }),
                     t === "docs" && s.jsx(mk, { c: e }),
+                    LIVE && t === "preflight" && s.jsx(LivePreflight, { c: e }) /* Aeternix */,
                     t === "preauth" && s.jsx(vk, { c: e }),
                     t === "bill" && s.jsx(bk, { c: e }),
                     t === "queries" && s.jsx(Ik, { c: e }),
@@ -35359,6 +35364,210 @@ function Ew() {
         })
   );
 }
+/* ===================== Aeternix: live mode — engine pre-flight, reading checks, clinical defence, sign-off =====================
+ * The claim is bridged into the engine on every save. This tab shows what the engines found and records the named
+ * sign-off; sending a pre-auth, final bill or claim file needs that sign-off on the claim exactly as it stands. */
+const LIVE_STAGE_LABEL = { preauth: "pre-auth", discharge: "final bill", claim: "claim file" };
+const LIVE_VERDICT = { supported: "Supported", weak: "Weak", not_supported: "Not supported", not_applicable: "Not applicable" };
+const LIVE_FIELD = {
+  patient_name: "Patient name", uhid: "UHID", admission_date: "Admission date", discharge_date: "Discharge date",
+  diagnosis: "Diagnosis", icd10: "ICD-10", policy_number: "Policy number", total_amount: "Bill total",
+  treating_doctor: "Treating doctor", age: "Age", sex: "Sex", procedure: "Procedure", member_id: "Member ID", room_category: "Room category",
+};
+const LIVE_FLAG = {
+  readers_disagree: "Readers disagree", invalid_date: "Not a valid date", implausible_date: "Date looks wrong",
+  invalid_amount: "Not a valid amount", invalid_icd10: "Not an ICD-10 code", invalid_age: "Age looks wrong", invalid_sex: "Sex not M/F/O", empty: "Empty",
+};
+const LIVE_KEY_FIELDS = ["patient_name", "admission_date", "diagnosis"];
+/* Safe fixes change the claim itself (the UI's data), so the next save carries them to the engine. Money only. */
+const LIVE_FIXES = {
+  "bill.nonpayable": { label: "Move non-medical items to the family's bill", apply: (n) => n.bill.forEach((l) => l.category === "nonpayable" && (l.toPayer = !1)) },
+  "bill.above_mou": { label: "Bill those lines at the MoU rate", apply: (n) => n.bill.forEach((l) => l.mouRate !== void 0 && l.rate > l.mouRate && (l.rate = l.mouRate)) },
+};
+
+function liveFiling(claimId, stage, what, go) {
+  LIVE.engine.settle()
+    .then(() => LIVE.engine.canFile(claimId, stage))
+    .then((r) => {
+      if (r.ok) return go();
+      G({ tone: "warn", title: `Sign off the ${what} first`, body: r.message, claimId });
+      qe("preflight");
+    })
+    .catch((e) => G({ tone: "crit", title: "Could not check the sign-off", body: e.message, claimId }));
+}
+
+function LiveFlag({ r, stage, caseId, claimId, onDone }) {
+  const [open, setOpen] = P.useState(!1), [note, setNote] = P.useState(""), [busy, setBusy] = P.useState(!1), [err, setErr] = P.useState("");
+  const role = LIVE.me.role;
+  const fix = LIVE_FIXES[r.rule_id];
+  const canClear = r.level === "amber" && !r.cleared && (!r.clinical || role === "doctor" || role === "admin");
+  const canFix = fix && !r.cleared && ["desk", "admin", "owner"].includes(role);
+  const act = (fn) => { setBusy(!0); setErr(""); Promise.resolve().then(fn).then(() => { setOpen(!1); onDone(); }).catch((e) => setErr(e.message)).finally(() => setBusy(!1)); };
+  const dot = r.cleared ? "bg-line-strong" : r.level === "red" ? "bg-crit" : r.level === "amber" ? "bg-warn" : "bg-good";
+  return s.jsxs("li", {
+    className: "flex gap-3 px-4 py-3",
+    children: [
+      s.jsx("span", { "aria-hidden": !0, className: E("mt-1.5 h-2 w-2 flex-none rounded-full", dot) }),
+      s.jsxs("div", {
+        className: "min-w-0 flex-1",
+        children: [
+          s.jsx("div", { className: E("text-sm", r.cleared ? "text-ink-3 line-through" : "text-ink"), children: r.title }),
+          r.level !== "green" && !r.cleared && s.jsxs("div", {
+            className: "mt-0.5 flex flex-wrap gap-x-3 text-xs text-ink-3",
+            children: [
+              r.family && s.jsx("span", { children: r.family }),
+              r.rupees_at_risk ? s.jsxs("span", { className: "text-crit", children: [C(r.rupees_at_risk), " at stake"] }) : null,
+              r.query_likelihood != null && s.jsx("span", { title: "Draft estimate until this payer's own outcomes replace it", children: `${Q(r.query_likelihood)} chance of a ${r.effect}` }),
+              r.route && s.jsx("span", { children: r.route === "doctor" ? "Treating doctor acts" : "Desk acts" }),
+            ],
+          }),
+          r.detail && s.jsx("div", { className: "mt-0.5 text-xs text-ink-3", children: r.detail }),
+          (r.evidence || []).filter((x) => x.quote).slice(0, 2).map((x, i) => s.jsx("div", { className: "mt-0.5 text-xs text-ink-2", children: `“${x.quote.slice(0, 120)}”` }, i)),
+          r.cleared && r.clearance && s.jsx("div", { className: "mt-0.5 text-xs text-ink-3", children: `Cleared by ${r.clearance.cleared_name} (${r.clearance.cleared_role}): ${r.clearance.note}` }),
+          !r.cleared && r.fix && s.jsxs("div", { className: "mt-0.5 text-xs text-ink-2", children: ["Fix: ", r.fix] }),
+          r.source && s.jsx("div", { className: "mt-0.5 truncate text-xs text-ink-3", title: r.source, children: `Source: ${r.source}` }),
+          (canFix || (canClear && !open)) && s.jsxs("div", {
+            className: "mt-2 flex flex-wrap gap-2",
+            children: [
+              canFix && s.jsx(D, { size: "sm", variant: "primary", disabled: busy, onClick: () => act(() => de(claimId, (n) => fix.apply(n))), children: busy ? "Fixing…" : fix.label }),
+              canClear && !open && s.jsx(D, { size: "sm", variant: "ghost", onClick: () => setOpen(!0), children: "Clear with a note" }),
+            ],
+          }),
+          open && s.jsxs("div", {
+            className: "mt-2 flex flex-col gap-2",
+            children: [
+              s.jsx("textarea", { className: "field min-h-[64px] text-sm", placeholder: "Why this is acceptable (named, kept on record)", value: note, onChange: (ev) => setNote(ev.target.value) }),
+              s.jsxs("div", { className: "flex gap-2", children: [
+                s.jsx(D, { size: "sm", variant: "primary", disabled: note.trim().length < 5 || busy, onClick: () => act(() => LIVE.engine.clear(caseId, stage, r.rule_id, note.trim())), children: "Clear" }),
+                s.jsx(D, { size: "sm", variant: "ghost", onClick: () => setOpen(!1), children: "Cancel" }),
+              ] }),
+            ],
+          }),
+          err && s.jsx("div", { className: "mt-1 text-xs text-crit", children: err }),
+        ],
+      }),
+    ],
+  });
+}
+
+function LiveReadValue({ f, onDone }) {
+  const [v, setV] = P.useState(f.value), [busy, setBusy] = P.useState(!1), [err, setErr] = P.useState("");
+  const save = () => { setBusy(!0); setErr(""); LIVE.engine.confirmField(f.id, v !== f.value ? v : null).then(onDone).catch((e) => setErr(e.message)).finally(() => setBusy(!1)); };
+  const pct = f.confidence == null ? null : Math.round(f.confidence * 100);
+  return s.jsxs("li", {
+    className: "flex flex-wrap items-start gap-3 px-4 py-3",
+    children: [
+      s.jsxs("div", { className: "w-40 flex-none text-sm text-ink-2", children: [LIVE_FIELD[f.name] || f.name,
+        pct != null && s.jsx("span", { className: E("ml-2 rounded px-1 text-xs", f.flags?.length || pct < 60 ? "bg-crit-soft text-crit" : pct < 80 ? "bg-warn-soft text-warn" : "bg-good-soft text-good"), children: `${pct}%` })] }),
+      s.jsxs("div", { className: "min-w-0 flex-1", children: [
+        s.jsx("input", { className: "field h-8 text-sm", value: v, onChange: (ev) => setV(ev.target.value), "aria-label": LIVE_FIELD[f.name] || f.name }),
+        s.jsx("div", { className: "mt-1 truncate text-xs text-ink-3", title: f.quote || f.snippet, children: `p.${f.page}: “${f.quote || f.snippet || ""}”` }),
+        f.flags?.length > 0 && s.jsx("div", { className: "text-xs text-crit", children: f.flags.map((x) => LIVE_FLAG[x] || x).join(" · ") +
+          (f.flags.includes("readers_disagree") ? `: ${(f.sources || []).map((x) => `“${x.value}”`).join(" vs ")}` : "") }),
+        err && s.jsx("div", { className: "text-xs text-crit", children: err }),
+      ] }),
+      s.jsx(D, { size: "sm", variant: "ghost", disabled: busy, onClick: save, children: v !== f.value ? "Correct" : "Confirm" }),
+    ],
+  });
+}
+
+function LivePreflight({ c: e }) {
+  const [st, setSt] = P.useState({ loading: !0 });
+  const [reason, setReason] = P.useState(""), [busy, setBusy] = P.useState(""), [err, setErr] = P.useState(""), [showGreen, setShowGreen] = P.useState(!1);
+  const load = P.useCallback(async () => {
+    setErr("");
+    try {
+      await LIVE.engine.settle();
+      const v = await LIVE.engine.view(e.id);
+      if (!v.case_id) return setSt({ loading: !1, error: v.bridge_error || "This claim hasn't reached the engine yet. Make any change, or try again in a moment." });
+      const [plan, defence, docs] = await Promise.all([LIVE.engine.plan(v.case_id), LIVE.engine.defence(v.case_id), LIVE.engine.fields(v.case_id)]);
+      setSt({ loading: !1, caseId: v.case_id, view: v, plan, defence, docs });
+    } catch (x) { setSt({ loading: !1, error: x.message }); }
+  }, [e.id]);
+  P.useEffect(() => { load(); }, [load, e.updatedAt]);
+  if (st.loading) return s.jsx(O, { title: "Pre-flight", children: s.jsx("p", { className: "p-4 text-sm text-ink-3", children: "Checking the claim the way the payer will…" }) });
+  if (st.error) return s.jsx(O, { title: "Pre-flight", children: s.jsxs("div", { className: "p-4 text-sm text-crit", children: [st.error, " ", s.jsx(D, { size: "sm", variant: "ghost", onClick: load, children: "Try again" })] }) });
+  const { plan: p, defence: d, docs, caseId } = st, sm = p.summary, stage = p.stage, role = LIVE.me.role;
+  const flags = sm.results.filter((r) => r.level !== "green");
+  const passed = sm.results.filter((r) => r.level === "green");
+  const toCheck = (docs.fields || []).filter((f) => !f.confirmed && (LIVE_KEY_FIELDS.includes(f.name) || (f.confidence != null && f.confidence < 0.8) || f.flags?.length));
+  const needsReason = !sm.blocked && !sm.is_green;
+  const canSign = ["desk", "admin", "owner"].includes(role);
+  const run = (key, fn) => { setBusy(key); setErr(""); fn().then(load).catch((x) => setErr(x.message)).finally(() => setBusy("")); };
+  const tone = sm.status === "red" ? "bg-crit-soft text-crit" : sm.is_green ? "bg-good-soft text-good" : "bg-warn-soft text-warn";
+  const what = LIVE_STAGE_LABEL[stage] || stage;
+  const dr = d.run;
+  return s.jsxs("div", {
+    className: "flex flex-col gap-4",
+    children: [
+      s.jsxs(O, {
+        title: `Pre-flight for the ${what}`,
+        sub: "Every check the payer will make, run before anything is sent. Red blocks; amber needs a named note.",
+        actions: s.jsx(D, { size: "sm", variant: "ghost", onClick: load, children: "Run again" }),
+        bodyClass: "p-0",
+        children: [
+          s.jsx("div", { className: E("mx-4 mt-4 rounded px-3 py-2 text-sm font-medium", tone), children:
+            sm.is_green ? `Green: ready to sign off the ${what}`
+              : sm.blocked ? `${[sm.red ? `${sm.red} to fix` : "", sm.amber_open ? `${sm.amber_open} to review` : ""].filter(Boolean).join(", ")} before the ${what} can go`
+              : `Nothing blocks, but query risk is above this payer's ${Q(sm.query_risk_threshold)}` }),
+          s.jsx("div", { className: "grid grid-cols-3 gap-2 px-4 py-3 text-center", children: [
+            ["Query risk", Q(sm.query_risk)], ["At stake", C(sm.rupees_at_risk || 0)], ["Expected payable", sm.expected_payable != null ? C(sm.expected_payable) : "—"],
+          ].map(([l, v]) => s.jsxs("div", { children: [s.jsx("div", { className: "text-xs text-ink-3", children: l }), s.jsx("div", { className: "num text-md font-semibold text-ink", children: v })] }, l)) }),
+          flags.length > 0 && s.jsx("ul", { className: "divide-y divide-line border-t border-line", children: flags.map((r) => s.jsx(LiveFlag, { r, stage, caseId, claimId: e.id, onDone: load }, r.rule_id)) }),
+          passed.length > 0 && s.jsxs("div", { className: "border-t border-line px-4 py-2", children: [
+            s.jsx("button", { type: "button", className: "text-xs text-ink-3 hover:text-ink", onClick: () => setShowGreen(!showGreen), children: `${showGreen ? "Hide" : "Show"} ${passed.length} passed` }),
+            showGreen && s.jsx("ul", { className: "mt-1", children: passed.map((r) => s.jsx("li", { className: "py-0.5 text-xs text-ink-3", children: `✓ ${r.title}` }, r.rule_id)) }),
+          ] }),
+          s.jsx("div", { className: "border-t border-line px-4 py-2 text-xs text-ink-3", title: "Changes whenever a rule, the scrubber or this payer's rulebook changes", children: `Rulebook ${sm.rulebook} · likelihoods are ${sm.priors}` }),
+        ],
+      }),
+      toCheck.length > 0 && s.jsx(O, {
+        title: "Values read from documents to check",
+        sub: "Below 80% confidence, failing a check, or a key field not yet confirmed. Check each against its page.",
+        bodyClass: "p-0",
+        children: s.jsx("ul", { className: "divide-y divide-line", children: toCheck.map((f) => s.jsx(LiveReadValue, { f, onDone: load }, f.id)) }),
+      }),
+      s.jsxs(O, {
+        title: "Clinical defence",
+        sub: "Four questions a payer's medical officer asks, answered from the record with quotes. Quotes not found in the record are dropped.",
+        actions: s.jsx(D, { size: "sm", variant: "ghost", disabled: !!busy, onClick: () => run("defence", () => LIVE.engine.runDefence(caseId)), children: busy === "defence" ? "Reading the record…" : dr ? "Run again" : "Run" }),
+        children: [
+          !dr && s.jsx("p", { className: "p-4 text-sm text-ink-3", children: "Not run yet for this claim." }),
+          dr && s.jsxs("div", { className: "flex flex-col gap-2 p-4", children: [
+            ...dr.answers.map((a) => s.jsxs("div", { className: "text-sm", children: [
+              s.jsx(ce, { tone: a.verdict === "supported" ? "good" : a.verdict === "not_applicable" ? "neutral" : "warn", children: LIVE_VERDICT[a.verdict] || a.verdict }),
+              s.jsx("span", { className: "ml-2 text-ink", children: a.question }),
+              a.gap && a.verdict !== "supported" && s.jsx("div", { className: "mt-0.5 text-xs text-ink-3", children: a.gap }),
+              a.evidence?.length > 0 && s.jsx("div", { className: "mt-0.5 text-xs text-ink-2", children: a.evidence.slice(0, 2).map((x) => `“${x.quote}”`).join("  ") }),
+            ] }, a.id)),
+            s.jsx("div", { className: "text-xs text-ink-3", children: `${dr.model}, on claim version ${dr.version ?? "?"} · ${d.questions_version}` }),
+          ] }),
+        ],
+      }),
+      s.jsxs(O, {
+        title: "Sign-off",
+        sub: p.signoff_required ? `Sending the ${what} needs a named sign-off on the claim exactly as it stands.` : "Sign-off is optional on this setup.",
+        children: s.jsxs("div", { className: "flex flex-col gap-2 p-4 text-sm", children: [
+          p.signoff && s.jsxs("div", { className: p.signoff_current ? "text-good" : "text-warn", children: [
+            `${p.signoff.signed_name} signed off version ${p.signoff.version}`,
+            p.signoff_current ? ". Nothing has changed since; ready to send." : `. The claim has changed since (now version ${p.current_version}); sign off again.`,
+            p.signoff.accepted_risk && s.jsx("div", { className: "text-xs text-ink-3", children: `Accepted risk: ${p.signoff.accepted_risk}` }),
+          ] }),
+          canSign && !(p.signoff && p.signoff_current) && s.jsxs(s.Fragment, { children: [
+            needsReason && s.jsx("textarea", { className: "field min-h-[56px] text-sm", value: reason, onChange: (ev) => setReason(ev.target.value),
+              placeholder: `Query risk ${Q(sm.query_risk)} is above this payer's ${Q(sm.query_risk_threshold)}. Why send anyway?` }),
+            s.jsx("div", { children: s.jsx(D, { size: "sm", variant: "primary", disabled: !!busy || sm.blocked || (needsReason && reason.trim().length < 10),
+              onClick: () => run("sign", () => LIVE.engine.signoff(caseId, stage, reason.trim()).then(() => setReason(""))),
+              children: sm.blocked ? "Clear the flags to sign off" : `Sign off version ${p.current_version ?? ""}` }) }),
+          ] }),
+          !canSign && !p.signoff_current && s.jsx("div", { className: "text-xs text-ink-3", children: "The insurance desk signs off." }),
+        ] }),
+      }),
+      err && s.jsx("p", { className: "text-sm text-crit", children: err }),
+    ],
+  });
+}
+
 /* ---- Aeternix: mount is controlled by src/main.js (pitch mode or live mode) ---- */
 export function startClaimsOS() {
   const _w = Rf(document.getElementById("root"));

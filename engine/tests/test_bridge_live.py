@@ -93,3 +93,74 @@ def test_ui_claims_are_bridged_into_cases(tmp_path):
     s = c.post("/ui/engine/sync-all", headers=owner).json()
     assert s["bridged"] == len(FIX["claims"]) and not s["failed"]
     gw.set_provider(None)
+
+
+def test_sending_from_the_product_needs_a_current_signoff(tmp_path):
+    """A UI save that moves a claim into a filing stage is refused without a current named sign-off, and the
+    version it files is locked."""
+    os.environ.update(SUPABASE_URL="http://x", DATABASE_URL=DB, SUPABASE_JWT_SECRET="test-secret",
+                      LOCAL_STORAGE_DIR=str(tmp_path), SIGNOFF_REQUIRED="true")
+    import jwt
+    import psycopg
+    from fastapi.testclient import TestClient
+    from psycopg.rows import dict_row
+
+    from app import gateway as gw
+    from app.config import get_settings
+    from app.main import app
+    get_settings.cache_clear()
+    gw.set_provider(gw.FakeProvider())
+    raw = psycopg.connect(DB, row_factory=dict_row, autocommit=True)
+    uid = {r["email"]: str(r["id"]) for r in raw.execute("select id, email from auth.users").fetchall()}
+    H = lambda e: {"Authorization": "Bearer " + jwt.encode({"sub": uid[e], "aud": "authenticated",
+                                                            "exp": time.time() + 600}, "test-secret")}
+    desk, owner = H("desk@demo.in"), H("owner@demo.in")
+    c = TestClient(app)
+    st = c.get("/ui/state", headers=owner).json()
+    if not st["state"]:
+        assert c.put("/ui/state", headers=owner, json={"doc": FIX["state"], "base_version": st["version"]}).status_code == 200
+
+    doc = json.loads(json.dumps(next(d for d in FIX["claims"] if d["stage"] == "in_treatment")))
+    doc["id"] = doc["id"] + "-G"
+    for d in doc["docs"]:
+        d["id"] = doc["id"] + "-" + d["code"]
+    r = c.put(f"/ui/claims/{doc['id']}", headers=desk, json={"doc": doc, "base_version": 0})
+    assert r.status_code == 200, r.text
+    cid = r.json()["case_id"]
+
+    # the product asks first: not allowed yet
+    cf = c.get(f"/ui/engine/{doc['id']}/can-file?stage=discharge", headers=desk).json()
+    assert not cf["ok"] and cf["code"] == "signoff_missing"
+
+    # and the save itself is refused if the UI sends anyway (backstop)
+    sent = {**doc, "stage": "discharge_pending"}
+    r = c.put(f"/ui/claims/{doc['id']}", headers=desk, json={"doc": sent, "base_version": 1})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "signoff_missing"
+    assert raw.execute("select stage from ui_claims where id=%s", (doc["id"],)).fetchone()["stage"] == "in_treatment"
+
+    # sign off (clear what blocks first; this claim has no documents, so clear via notes where allowed)
+    plan = c.get(f"/cases/{cid}/resolution", headers=desk).json()
+    blocking_red = [r for r in plan["summary"]["results"] if r["level"] == "red"]
+    if blocking_red:     # documents missing: mark them received in the UI's own checklist, as the desk would
+        ver = raw.execute("select version from ui_claims where id=%s", (doc["id"],)).fetchone()["version"]
+        for d in doc["docs"]:
+            d["status"] = "received"
+        assert c.put(f"/ui/claims/{doc['id']}", headers=desk, json={"doc": doc, "base_version": ver}).status_code == 200
+        plan = c.get(f"/cases/{cid}/resolution", headers=desk).json()
+    for x in plan["summary"]["results"]:
+        if x["level"] == "amber" and not x["cleared"]:
+            who = H("doc@demo.in") if x["clinical"] else desk
+            assert c.post(f"/cases/{cid}/checks/{x['rule_id']}/clear", headers=who,
+                          json={"stage": plan["stage"], "note": "Reviewed against the record"}).status_code == 200
+    assert [r for r in c.get(f"/cases/{cid}/resolution", headers=desk).json()["summary"]["results"] if r["level"] == "red"] == []
+    so = c.post(f"/cases/{cid}/signoff", headers=desk, json={"accept_risk": "Desk reviewed every cleared item"})
+    assert so.status_code == 201, so.text
+    assert c.get(f"/ui/engine/{doc['id']}/can-file?stage=discharge", headers=desk).json()["ok"]
+
+    # now the send goes through, and the filed version is locked
+    ver = raw.execute("select version from ui_claims where id=%s", (doc["id"],)).fetchone()["version"]
+    r = c.put(f"/ui/claims/{doc['id']}", headers=desk, json={"doc": {**doc, "stage": "discharge_pending"}, "base_version": ver})
+    assert r.status_code == 200, r.text
+    v = c.get(f"/cases/{cid}/versions", headers=desk).json()["versions"][0]
+    assert v["locked"] and v["filing"] == "final_auth" and v["stage"] == "discharge_pending"
+    gw.set_provider(None)

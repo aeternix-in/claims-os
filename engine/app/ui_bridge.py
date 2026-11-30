@@ -35,6 +35,11 @@ ATTACHED = {"received", "verified"}
 STAGES = {"admitted", "preauth", "preauth_pending", "preauth_query", "denied", "in_treatment", "discharge",
           "discharge_pending", "discharge_query", "discharged", "claim", "submitted", "claim_query", "settled",
           "rejected", "paid", "closed"}
+# UI stage moves that send something to the payer -> the engine's filing event (its version is locked)
+FILING_INTO = {"preauth_pending": "submit_preauth", "discharge_pending": "request_final_auth", "submitted": "submit_claim"}
+FILING_MOVES = {(old, new): ev for new, ev in FILING_INTO.items() for old in STAGES if old != new
+                and old not in ("preauth_pending", "discharge_pending", "submitted")}
+FILING_STAGE = {"submit_preauth": "preauth", "request_final_auth": "discharge", "submit_claim": "claim"}
 ROOM = {"general": "general", "twin": "twin", "single": "single", "deluxe": "deluxe", "icu": "icu"}   # same names both sides
 
 
@@ -231,8 +236,9 @@ def sync_claim(c, *, hospital_id: str, ui_claim_id: str, actor_id: str | None = 
                   (hospital_id, case_id, stage, actor_id, actor_role, Jsonb({"ui_claim_id": ui_claim_id})))
     bill_changed = _bill(c, hospital_id, case_id, doc)
     files = _files(c, hospital_id, case_id, ui_claim_id, doc)
-    v = versions.record(c, hospital_id=hospital_id, case_id=case_id, reason="ui_save" if not created else "ui_linked",
-                        actor_id=actor_id, actor_role=actor_role)
+    filing = FILING_MOVES.get((case["stage"] if case else None, stage))
+    v = versions.record(c, hospital_id=hospital_id, case_id=case_id,
+                        reason=filing or ("ui_save" if not created else "ui_linked"), actor_id=actor_id, actor_role=actor_role)
     c.execute("update ui_claims set bridged_version=%s, bridge_error=null, bridged_at=now() where hospital_id=%s and id=%s",
               (row["version"], hospital_id, ui_claim_id))
     return {"case_id": str(case_id), "created": created, "changed": bool(v), "version": v["version"] if v else None,
@@ -276,6 +282,52 @@ def engine_view(claim_id: str, user: User = Depends(current_user)):
         cid = case_for(c, user.hospital_id, claim_id)
     return {"case_id": cid, "ui_version": u["version"], "bridged_version": u["bridged_version"],
             "in_sync": u["bridged_version"] == u["version"], "bridge_error": u["bridge_error"], "bridged_at": u["bridged_at"]}
+
+
+def filing_gate(c, hospital_id: str, ui_claim_id: str, old_stage: str | None, new_stage: str | None) -> None:
+    """Raise 422 when a UI save would send the claim to the payer without a current named sign-off."""
+    from fastapi import HTTPException as _H
+    from .config import get_settings
+    from .resolution import latest_signoff
+    ev = FILING_MOVES.get((old_stage, new_stage))
+    if not ev or not get_settings().signoff_required:
+        return
+    case_id = case_for(c, hospital_id, ui_claim_id)
+    if not case_id:
+        return                                   # not bridged yet (bridge error): the save proceeds, the error is visible
+    stage = FILING_STAGE[ev]
+    so = latest_signoff(c, case_id, stage)
+    now = c.execute("select version, hash from claim_versions where case_id=%s order by version desc limit 1", (case_id,)).fetchone()
+    if not so:
+        raise _H(422, {"code": "signoff_missing", "stage": stage,
+                       "message": "Sign off this claim on its Pre-flight tab before it is sent to the payer"})
+    if not now or now["hash"] != so["version_hash"]:
+        raise _H(422, {"code": "signoff_stale", "stage": stage,
+                       "message": f"The claim changed after {so['signed_name']} signed off. Sign off again on the Pre-flight tab."})
+
+
+@router.get("/{claim_id}/can-file")
+def can_file(claim_id: str, stage: str, user: User = Depends(current_user)):
+    """Before the product sends a pre-auth (stage=preauth), final bill (discharge) or claim file (claim)."""
+    from .config import get_settings
+    from .resolution import latest_signoff
+    if stage not in FILING_STAGE.values():
+        raise HTTPException(422, "stage must be preauth, discharge or claim")
+    with tx() as c:
+        cid = case_for(c, user.hospital_id, claim_id)
+        if not cid:
+            raise HTTPException(409, {"code": "not_bridged", "message": "This claim hasn't reached the engine yet. Try again in a moment."})
+        so = latest_signoff(c, cid, stage)
+        now = c.execute("select version, hash from claim_versions where case_id=%s order by version desc limit 1", (cid,)).fetchone()
+    if not get_settings().signoff_required:
+        return {"ok": True, "case_id": cid}
+    if not so:
+        return {"ok": False, "case_id": cid, "code": "signoff_missing",
+                "message": "Sign off this claim on its Pre-flight tab before it is sent to the payer"}
+    if not now or so["version_hash"] != now["hash"]:
+        return {"ok": False, "case_id": cid, "code": "signoff_stale",
+                "message": f"The claim changed after {so['signed_name']} signed off. Sign off again on the Pre-flight tab."}
+    return {"ok": True, "case_id": cid, "signed_by": so["signed_name"], "version": so["version"]}
 
 
 @router.post("/{claim_id}/sync")
