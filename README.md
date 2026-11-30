@@ -510,6 +510,29 @@ No recordings ship yet: they must come from the real model.
 The same labelled packets through each configured model (MODEL_* or `BAKEOFF_MODELS`); truth is the blind labels
 (field reading) or the reconciled outcome (settlement letters); accuracy per field with ranges, failures, cost, latency.
 
+## Phase C: channels
+
+### Claims inbox (go 1)
+
+Each hospital's address is `claims+<slug>@in.aeternix.in` (`GET /channels`; the slug comes from the hospital name).
+The desk adds an auto-forward rule to it, and points the scanner's scan-to-email at it.
+
+- **Mail server**: `python -m app.mail_server` on a small VM in Mumbai, the MX for `in.aeternix.in`. It refuses mail
+  for unknown inboxes at RCPT (the sender gets a bounce), takes up to 25 MB, offers STARTTLS with `MAIL_TLS_CERT` /
+  `MAIL_TLS_KEY`, stores every message unchanged (`.eml` in storage) and queues it. Run the worker beside it.
+- **Senders** (`/senders`, owner or admin): staff addresses, the scanner, payer domains (`@tpaone.in`). Mail from
+  anyone else is kept, not opened, and the operator gets a task. Staff and payer mail must be DKIM-signed by the
+  sending domain; a scanner that can't sign is registered with `require_dkim: false`. Public mail domains can't be
+  registered whole.
+- **Processing**: attachments (PDF, images; small inline images skipped) are read like uploads and dated by the
+  mail's Date. The claim comes from the thread first (a reply goes where the conversation went), then from identifiers
+  in the subject, body and attachments against open claims. No single match → a desk task; the desk links it
+  (`POST /inbox/{id}/link`). A payer's mail body is kept as a document and read as a payer letter (query, settlement,
+  rejection) into payer events.
+
+Infrastructure to set up: the VM (Mumbai), DNS for `in.aeternix.in` (MX → the VM, plus SPF/DMARC for the domain),
+a TLS certificate for `mx.in.aeternix.in`, inbound port 25 open.
+
 ## Deploy
 - **Web → Netlify:** site from this repo; `web/netlify.toml` sets the build. Add the three `VITE_*` variables.
 - **Engine → Fly.io (`bom`) or Render:** `docker build -f engine/Dockerfile .` **from the repo root** (it includes

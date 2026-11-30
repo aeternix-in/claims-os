@@ -16,3 +16,5 @@ fpdf2==2.8.2
 jwcrypto>=1.5
 sqlalchemy>=2.0
 segno>=1.6.6
+aiosmtpd==1.4.6
+dkimpy==1.1.8

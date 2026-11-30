@@ -4,7 +4,7 @@ Runs queued jobs, and once every 10 minutes makes sure each hospital has today's
 import logging
 import time
 
-from . import knowledge, prompt_eval, replay  # noqa: F401  (registers their job handlers)
+from . import inbox, knowledge, prompt_eval, replay  # noqa: F401  (registers their job handlers)
 from .db import tx
 from .jobs import claim_one, run_job
 from .privacy import install_log_filter
