@@ -296,6 +296,8 @@ class SenderIn(BaseModel):
     name: str | None = None
     role: str | None = None
     require_dkim: bool = True
+    user_email: str | None = None       # staff: their Aeternix login, so claim-card actions are done in their name
+    receives_digest: bool = False
 
 
 @router.get("/senders")
@@ -317,10 +319,18 @@ def add_sender(body: SenderIn, user: User = Depends(current_user)):
     if a.startswith("@") and body.kind == "staff" and a.split("@")[1] in ("gmail.com", "yahoo.com", "outlook.com", "hotmail.com", "rediffmail.com"):
         raise HTTPException(422, "A public mail domain can't be registered whole; add each address")
     with tx() as c:
-        return c.execute("""insert into registered_senders (hospital_id, channel, address, kind, name, role, require_dkim)
-                            values (%s,%s,%s,%s,%s,%s,%s) on conflict (hospital_id, channel, address) do update set active=true,
-                            kind=excluded.kind, name=excluded.name, role=excluded.role, require_dkim=excluded.require_dkim returning *""",
-                         (user.hospital_id, body.channel, a, body.kind, body.name, body.role, body.require_dkim)).fetchone()
+        uid = None
+        if body.user_email:
+            r = c.execute("""select p.user_id, p.role from profiles p join auth.users u on u.id=p.user_id
+                             where lower(u.email)=lower(%s) and p.hospital_id=%s""", (body.user_email, user.hospital_id)).fetchone()
+            if not r:
+                raise HTTPException(422, "No staff login with that email at this hospital")
+            uid = r["user_id"]
+        return c.execute("""insert into registered_senders (hospital_id, channel, address, kind, name, role, require_dkim, user_id, receives_digest)
+                            values (%s,%s,%s,%s,%s,%s,%s,%s,%s) on conflict (hospital_id, channel, address) do update set active=true,
+                            kind=excluded.kind, name=excluded.name, role=excluded.role, require_dkim=excluded.require_dkim,
+                            user_id=excluded.user_id, receives_digest=excluded.receives_digest returning *""",
+                         (user.hospital_id, body.channel, a, body.kind, body.name, body.role, body.require_dkim, uid, body.receives_digest)).fetchone()
 
 
 @router.delete("/senders/{sender_id}")

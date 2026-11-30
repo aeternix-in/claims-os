@@ -185,6 +185,10 @@ def _j(o):
 router = APIRouter(tags=["resolution"])
 
 
+def stage_for_case(c, case_id: str) -> str:
+    return checks.stage_for(c.execute("select stage from cases where id=%s", (case_id,)).fetchone()["stage"])
+
+
 def _stage(c, case_id: str, user: User, stage: str | None) -> str:
     st = c.execute("select stage from cases where id=%s and hospital_id=%s", (case_id, user.hospital_id)).fetchone()
     if not st:
@@ -239,10 +243,15 @@ def post_fix_record(case_id: str, body: FixRecordIn, user: User = Depends(curren
 
 @router.post("/cases/{case_id}/signoff", status_code=201)
 def post_signoff(case_id: str, body: SignoffIn, user: User = Depends(current_user)):
+    return signoff(case_id, user, body.stage, body.accept_risk)
+
+
+def signoff(case_id: str, user: User, stage: str | None = None, accept_risk: str | None = None) -> dict:
+    """A named sign-off on the claim exactly as it stands (the app and the claim card both come here)."""
     if user.role not in SIGN_ROLES:
         raise HTTPException(403, {"code": "role", "message": "Sign-off is for the insurance desk"})
     with tx() as c:
-        stage = _stage(c, case_id, user, body.stage)
+        stage = _stage(c, case_id, user, stage)
         if not needs_signoff(c, case_id):
             raise HTTPException(409, {"code": "no_signoff_in_mode", "message": "Shadow and replay claims are never signed off; "
                                       "the engine's packet is kept for scoring only."})
@@ -250,7 +259,7 @@ def post_signoff(case_id: str, body: SignoffIn, user: User = Depends(current_use
         if summary["blocked"]:
             raise HTTPException(422, {"code": "preflight_blocked", "summary": _j(summary),
                                       "message": f"{summary['red']} red and {summary['amber_open']} amber still open"})
-        reason = (body.accept_risk or "").strip()
+        reason = (accept_risk or "").strip()
         if not summary["is_green"] and len(reason) < 10:
             raise HTTPException(422, {"code": "risk_above_threshold", "summary": _j(summary),
                                       "message": f"Query risk {summary['query_risk']:.0%} is above this payer's "

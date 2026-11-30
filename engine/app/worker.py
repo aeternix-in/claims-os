@@ -4,7 +4,7 @@ Runs queued jobs, and once every 10 minutes makes sure each hospital has today's
 import logging
 import time
 
-from . import inbox, knowledge, prompt_eval, replay, whatsapp  # noqa: F401  (registers their job handlers)
+from . import alerts, card, inbox, knowledge, prompt_eval, replay, whatsapp  # noqa: F401  (registers their job handlers)
 from .db import tx
 from .jobs import claim_one, run_job
 from .privacy import install_log_filter
@@ -16,12 +16,13 @@ def schedule_all() -> None:
     with tx() as c:
         for h in c.execute("select id from hospitals").fetchall():
             knowledge.schedule_nightly(c, str(h["id"]))
+            alerts.schedule(c, str(h["id"]))
 
 
 def main(poll_s: float = 1.0) -> None:            # pragma: no cover - process entry point
     last = 0.0
     while True:
-        if time.time() - last > 600:
+        if time.time() - last > 240:
             try:
                 schedule_all()
             except Exception as e:                   # noqa: BLE001

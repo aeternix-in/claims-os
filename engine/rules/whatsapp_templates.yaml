@@ -13,7 +13,7 @@ templates:
     category: utility
     language: en
     params: 4
-    body: "Claim {{1}} ({{2}}): {{3}}. Open the claim card to review: {{4}}"
+    body: "Claim {{1}} (patient {{2}}): {{3}}. Review and act on the claim card: {{4}}"  # {{2}} is initials only
   clock_alert:
     category: utility
     language: en

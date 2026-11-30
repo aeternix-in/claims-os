@@ -102,6 +102,12 @@ def run(c, case_id: str, user: User, stage: str, trigger: str = "manual", as_of=
               (user.hospital_id, case_id, stage, summary["status"], Jsonb(summary, dumps=_dumps), user.id, trigger))
     from . import flags
     summary["flag_changes"] = flags.sync(c, hospital_id=user.hospital_id, case_id=case_id, stage=stage, summary=summary)
+    if summary["flag_changes"].get("opened") and trigger not in ("claim_card", "flag_action", "signoff"):
+        # new problems on a live claim: the desk gets a claim card (the job throttles and the run-mode guard decides)
+        from datetime import datetime, timezone
+        from . import jobs
+        jobs.enqueue(c, hospital_id=user.hospital_id, engine="submission", kind="card.verdict", case_id=case_id, payload={},
+                     run_mode="assist", key=f"verdict:{case_id}:{int(datetime.now(timezone.utc).timestamp()) // 300}")
     return summary
 
 

@@ -544,6 +544,21 @@ claim (within 30 minutes) links everything they sent. Receipts are free replies 
 Templates (`engine/rules/whatsapp_templates.yaml`) must be approved in WhatsApp Manager with the same name and body;
 sending goes through the run-mode guard (nothing leaves in replay or shadow) and every message keeps Meta's status.
 
+### Claim card, clock alerts, evening digest (go 3)
+
+Hospitals never log in. When a check run opens new flags on a live claim, the desk's registered WhatsApp numbers get a
+`claim_card` message (patient initials only) with a link to that claim: signed with `CARD_SECRET`, valid 24 hours.
+Opening it asks for a 6-digit code sent by WhatsApp (10 minutes, 5 tries, 3 sends an hour). The card shows the open
+flags and five actions, each done as the person's own login (`/senders` with `user_email`) through the same code as
+the app and recorded as an event: accept a catalogue fix, dismiss or accept the risk with a reason (never a blocking
+flag), upload a document, approve (the sign-off on the exact version), mark filed (same gates as the app). Pages are
+server-rendered, no JavaScript, CSRF-protected, not cached or indexed. At most one card per claim per 6 hours unless
+the flags change.
+
+Clock alerts: each open clock gets one alert when 30 minutes remain (1 day for day-long clocks) and one when overdue.
+Evening digest at 19:00 IST to senders with `receives_digest`. Both go through the run-mode guard. The worker
+schedules them.
+
 ## Deploy
 - **Web → Netlify:** site from this repo; `web/netlify.toml` sets the build. Add the three `VITE_*` variables.
 - **Engine → Fly.io (`bom`) or Render:** `docker build -f engine/Dockerfile .` **from the repo root** (it includes

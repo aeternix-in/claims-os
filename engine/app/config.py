@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     whatsapp_phone_number_id: str | None = None
     whatsapp_verify_token: str | None = None        # any secret string; entered again in Meta's webhook settings
     whatsapp_api_base: str = "https://graph.facebook.com/v21.0"   # set the Graph API version your Meta app uses
+    card_secret: str | None = None                  # signs claim-card links; a long random string
+    public_base_url: str = "http://localhost:8080"  # where claim-card links point (the engine's public address)
     ai_cache: bool = True                           # reuse a response for an identical request (never with the fake provider)                   # filing needs a named sign-off on the exact claim version                # true = a failed model_calls insert raises
 
 

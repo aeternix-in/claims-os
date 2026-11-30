@@ -140,7 +140,12 @@ class FlagAction(BaseModel):
 
 @router.post("/flags/{flag_id}/actions")
 def flag_action(flag_id: str, body: FlagAction, user: User = Depends(current_user)):
+    return act_on_flag(flag_id, body.action, body.reason, user)
+
+
+def act_on_flag(flag_id: str, action: str, reason: str, user: User) -> dict:
     """Dismiss (not a real problem) or accept the risk, with a reason. Blocking flags cannot be waved through."""
+    body = FlagAction(action=action, reason=reason)
     if body.action not in ("dismiss", "accept_risk"):
         raise HTTPException(422, "action must be dismiss or accept_risk (fixes go through Resolution)")
     from . import checks
