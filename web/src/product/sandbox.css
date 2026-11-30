@@ -4,3 +4,12 @@
 
 /* product additions (not in the sandbox) */
 .pad{padding:14px 16px}.gap8{gap:8px}
+.mdl-bg{position:fixed;inset:0;background:rgba(10,10,10,.38);display:grid;place-items:center;z-index:50;padding:16px}
+.mdl{background:var(--card,#fff);border-radius:14px;width:min(520px,100%);max-height:92vh;display:flex;flex-direction:column;box-shadow:0 20px 60px rgba(0,0,0,.25)}
+.mdl.wide{width:min(860px,100%)}
+.mdl-h{display:flex;gap:12px;padding:18px 20px 10px;border-bottom:1px solid var(--line,#eee)}.mdl-h h3{margin:0;font-family:var(--serif);font-size:20px;font-weight:400}
+.mdl-h .sub{font-size:12.5px;color:var(--ink-3,#777);margin-top:4px}
+.mdl-b{padding:16px 20px;overflow:auto}.mdl-f{display:flex;gap:8px;align-items:center;padding:12px 20px;border-top:1px solid var(--line,#eee)}
+.fld{display:flex;flex-direction:column;gap:4px}.fgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media(max-width:600px){.fgrid{grid-template-columns:1fr}}
+.teamframe{width:100%;height:calc(100vh - 220px);min-height:520px;border:1px solid var(--line,#eee);border-radius:12px;background:#fff}

@@ -2,6 +2,7 @@
  * every button calls the same endpoint the rest of the engine uses, so the rules (roles, sign-off, run mode) hold here too. */
 import React, { useState, type ReactNode } from 'react';
 import { supabase } from '../app/lib/api';
+import { People } from './actions';
 import {
   Btn, Card, Empty, Err, G, Icon, Pill, Stat, Table, Tabs, Who, WHO, ENGINES, ENGINE, call, cls, dmy, humanEvent, pct, rs, useApp, useLoad, when, type Col,
 } from './ui';
@@ -484,7 +485,7 @@ function Audit() {
 
 // ------------------------------------------------------------------ Foundation: access control
 function Access() {
-  const { data: d, err } = useLoad<any>(() => call('/product/screen/access'), [], 0);
+  const { data: d, err, reload } = useLoad<any>(() => call('/product/screen/access'), [], 0);
   if (!d) return <Err msg={err} />;
   return (
     <div className="stack">
@@ -497,9 +498,7 @@ function Access() {
       </div>
       <Card title="Roles" flush><Table rows={d.roles} cols={[{ k: 'role', l: 'Role', r: (r: any) => <div className="row gap8"><Who a={r.role === 'admin' ? 'owner' : r.role} s={22} />{WHO[r.role] || r.role}</div> },
         { k: 'can', l: 'Can', r: (r: any) => <span className="sm">{r.can}</span> }, { k: 'n', l: 'People', num: true }] as Col<any>[]} /></Card>
-      <Card title="People" sub="Add or remove people in Supabase (Authentication), then give them a role in the profiles table." flush><Table rows={d.people} cols={[
-        { k: 'full_name', l: 'Name', r: (p: any) => <div className="sm ink">{p.full_name}<div className="xs faint">{p.email}</div></div> }, { k: 'role', l: 'Role', r: (p: any) => WHO[p.role] || p.role },
-        { k: 'last_seen', l: 'Last active', r: (p: any) => (p.last_seen ? when(p.last_seen) + ' ago' : 'never'), sort: (p: any) => p.last_seen }, { k: 'calls_7d', l: 'Requests, 7 days', num: true }] as Col<any>[]} /></Card>
+      <People people={d.people} reload={reload} />
       <Card title="Senders the engine accepts" flush><Table rows={d.senders} cols={[{ k: 'channel', l: 'Channel' }, { k: 'address', l: 'Address', r: (s: any) => <span className="mono xs">{s.address}</span> },
         { k: 'kind', l: 'Kind' }, { k: 'name', l: 'Name', r: (s: any) => s.name || '—' }, { k: 'active', l: '', r: (s: any) => <Pill tone={s.active ? 'ok' : 'mute'}>{s.active ? 'active' : 'off'}</Pill> }] as Col<any>[]}
         empty={<Empty t="No senders registered" />} /></Card>
@@ -523,7 +522,7 @@ function Check() {
           { k: 'status', l: 'Status', r: (i: any) => <Pill tone={i.status === 'built' ? 'ok' : i.status === 'failed' ? 'bad' : 'warn'}>{i.status}</Pill> },
           { k: 'p', l: 'Progress', r: (i: any) => (i.progress ? <span className="xs">{i.progress.done}/{i.progress.total} {i.progress.label || ''}</span> : '—') },
           { k: 'cases', l: 'Claims', num: true, r: (i: any) => G(i.cases ?? i.counts?.cases) }, { k: 'at', l: 'Uploaded', r: (i: any) => dmy(i.created_at) },
-          { k: 'open', l: '', r: (i: any) => <a className="lnk sm" href={`/console/#import/${i.id}`}>Review and Replay</a> }] as Col<any>[]}
+          { k: 'open', l: '', r: (i: any) => <a className="lnk sm" href={`/console/#import/${i.id}`} target="_blank" rel="noreferrer">Review and Replay</a> }] as Col<any>[]}
           empty={<Empty t="No uploads yet">Upload a ZIP to start.</Empty>} /> : <Err msg={imps.err} />}</Card>}
     </div>
   );
@@ -557,7 +556,7 @@ function Reports() {
 
 // ------------------------------------------------------------------ Hospital: setup
 function Setup() {
-  const { me } = useApp();
+  const { me, go } = useApp();
   const h = useLoad<any>(() => call('/hospital'), [], 0);
   const payers = useLoad<any[]>(() => call('/payers'), [], 0);
   const a = useAct(() => { h.reload(); payers.reload(); });
@@ -591,7 +590,7 @@ function Setup() {
           <label key={k} className="stack" style={{ gap: 4 }}><span className="xs muted">{k}</span>
             <input className="inp" disabled={!owner} value={v as any} onChange={(e) => set('rooms', { ...f.rooms, [k]: e.target.value })} /></label>))}</div>
       </Card>
-      <Card title="Payers" sub="Per-payer clocks, rules and tariffs are edited in the console for now." right={<a className="lnk sm" href="/console/#payers">Open in console</a>} flush>
+      <Card title="Payers" sub="Each payer’s clocks, own rules and tariff are kept under Aeternix team → Payer clocks and tariffs." right={<button className="lnk sm" onClick={() => go("payeradmin")}>Edit clocks and tariffs</button>} flush>
         {payers.data ? <Table rows={payers.data} cols={[{ k: 'name', l: 'Payer', r: (p: any) => <span className="sm ink">{p.name}</span> }, { k: 'kind', l: 'Kind' },
           { k: 'via_tpa', l: 'Through', r: (p: any) => p.via_tpa || '—' }, { k: 'own_rules', l: 'Own rules', num: true },
           { k: 'clocks', l: 'Clocks', r: (p: any) => (p.clocks ? Object.entries(p.clocks).filter(([, v]) => v).map(([k, v]) => `${k} ${v}m`).join(', ') : <span className="faint">hospital default</span>) },

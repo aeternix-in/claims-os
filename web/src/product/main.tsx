@@ -8,6 +8,7 @@ import { supabase } from '../app/lib/api';
 import type { Session } from '@supabase/supabase-js';
 import { Btn, Card, Col, Ctx, ENGINE, ENGINES, Empty, Err, G, Icon, NAV, Pill, Route, STATUSES, Stat, TONE, Table, Tabs, WHO, Who, call, cls, dmy, humanEvent, mins, parse, pct, rs, setHospital, useApp, useLoad, when } from './ui';
 import { Screens } from './screens';
+import { BillTab, ClaimActions, FieldActions, NewAdmission, Replies, TEAM_NAV, Team, isTeamRoute } from './actions';
 
 // ------------------------------------------------------------------ Engine room
 function EngineRoom() {
@@ -107,7 +108,8 @@ function Needs() {
 
 // ------------------------------------------------------------------ Claims
 function Claims({ arg }: { arg: string | null }) {
-  const { openClaim } = useApp();
+  const { openClaim, me } = useApp();
+  const [admit, setAdmit] = useState(false);
   const [scope, setScope] = useState<'live' | 'history'>('live');
   const { data, err } = useLoad<any>(() => call(`/product/claims?scope=${scope}`), [scope], 30000);
   const [status, setStatus] = useState(arg && [...STATUSES, 'Denied'].includes(arg) ? arg : '');
@@ -131,7 +133,7 @@ function Claims({ arg }: { arg: string | null }) {
   return (
     <div className="stack">
       <div className="ph"><div><h1>Claims</h1><p>Every cashless claim, where it stands, and what happens next.</p></div>
-        <div className="act"><div className="seg">{([['live', 'Live claims'], ['history', 'Imported history']] as const).map(([k, l]) => (
+        <div className="act">{['desk', 'admin'].includes(me.role) && <Btn kind="pri" icon="plus" onClick={() => setAdmit(true)}>New admission</Btn>}{admit && <NewAdmission onClose={() => setAdmit(false)} />}<div className="seg">{([['live', 'Live claims'], ['history', 'Imported history']] as const).map(([k, l]) => (
           <button key={k} className={cls(scope === k && 'on')} onClick={() => { setScope(k); setStatus(''); }}>{l}</button>))}</div></div></div>
       <Card><StatusLine counts={data.statuses} pick={status} onPick={(s) => setStatus(status === s ? '' : s)} /></Card>
       <div className="row wrap gap8">
@@ -149,7 +151,7 @@ function Claims({ arg }: { arg: string | null }) {
 // ------------------------------------------------------------------ one claim
 function ClaimView({ id }: { id: string }) {
   const { go } = useApp();
-  const { data: c, err } = useLoad<any>(() => call(`/product/claims/${id}`), [id], 20000);
+  const { data: c, err, reload } = useLoad<any>(() => call(`/product/claims/${id}`), [id], 20000);
   const [tab, setTab] = useState('log');
   if (!c) return err ? <Card><Empty t="This claim can't be opened" action={<Btn onClick={() => go('claims')}>Back to claims</Btn>}>{err}</Empty></Card> : null;
   const verify = c.documents.reduce((a: number, d: any) => a + (d.fields || []).filter((f: any) => f.needs_review && !f.confirmed).length, 0);
@@ -157,8 +159,8 @@ function ClaimView({ id }: { id: string }) {
   const openQ = c.queries.filter((q: any) => q.status !== 'answered').length;
   const age = c.dob ? Math.floor((Date.now() - new Date(c.dob).getTime()) / 3.15576e10) : null;
   const T: Record<string, ReactNode> = {
-    log: <EngineLog c={c} />, ing: <TabIngestion c={c} />, rec: <TabRecord c={c} />, scrub: <TabScrubber c={c} />,
-    res: <TabResolution c={c} />, track: <TabTracking c={c} />, q: <TabQuery c={c} />, know: <TabKnowledge c={c} />,
+    log: <EngineLog c={c} />, ing: <TabIngestion c={c} reload={reload} />, rec: <TabRecord c={c} />, scrub: <TabScrubber c={c} />,
+    res: <TabResolution c={c} />, track: <TabTracking c={c} />, q: <div className="stack"><Replies c={c} reload={reload} /><TabQuery c={c} /></div>, bill: <BillTab c={c} reload={reload} />, know: <TabKnowledge c={c} />,
   };
   return (
     <div className="stack">
@@ -175,10 +177,11 @@ function ClaimView({ id }: { id: string }) {
       <div className="claimgrid">
         <div className="stack" style={{ minWidth: 0 }}>
           <Tabs v={tab} on={setTab} tabs={[['log', 'Engine log'], ['ing', '1 Ingestion', verify, true], ['rec', '2 Record'], ['scrub', '3 Scrubber', openFlags, true],
-            ['res', '4 Resolution'], ['track', '5 Tracking'], ['q', '6 Query', openQ, openQ > 0], ['know', '7 Knowledge']]} />
+            ['res', '4 Resolution'], ['bill', 'Bill'], ['track', '5 Tracking'], ['q', '6 Query', openQ, openQ > 0], ['know', '7 Knowledge']]} />
           {T[tab]}
         </div>
         <div className="stack">
+          <ClaimActions c={c} reload={reload} />
           <Card title="Next step"><div className="row gap8"><Who a={c.next.who === 'none' ? 'engine' : c.next.who} /><div className="sm">{c.next.t}</div></div></Card>
           <Card title="Money">
             <dl className="kv">
@@ -205,7 +208,7 @@ function EngineLog({ c }: { c: any }) {
     : <Empty t="Nothing logged yet" />}</Card>;
 }
 
-function TabIngestion({ c }: { c: any }) {
+function TabIngestion({ c, reload }: { c: any; reload: () => void }) {
   return <div className="stack">{c.documents.length ? c.documents.map((d: any) => (
     <Card key={d.id} title={<>{(d.doc_type || 'document').replace(/_/g, ' ')} <span className="muted sm">· {d.filename}</span></>}
       sub={[`${d.pages || 1} page(s)`, d.channel ? `via ${d.channel}` : null, d.read_method, d.quality != null ? `readability ${pct(d.quality)}` : null,
@@ -213,7 +216,7 @@ function TabIngestion({ c }: { c: any }) {
       {(d.fields || []).length ? <Table cols={[
         { k: 'name', l: 'Field', r: (f: any) => f.name.replace(/_/g, ' ') }, { k: 'value', l: 'Read as', r: (f: any) => <span className="ink">{f.value}</span> },
         { k: 'page', l: 'Page', num: true }, { k: 'conf', l: 'Confidence', num: true, r: (f: any) => <span className={cls('conf', (f.confidence ?? 1) < 0.8 && 'lo')}>{pct(f.confidence ?? 1)}</span> },
-        { k: 'st', l: '', r: (f: any) => (f.confirmed ? <Pill tone="ok">Confirmed</Pill> : f.needs_review ? <Pill tone="warn">To verify</Pill> : null) },
+        { k: 'st', l: '', r: (f: any) => <FieldActions f={f} done={reload} /> },
       ] as Col<any>[]} rows={d.fields} /> : <div className="pad sm muted">No fields read from this document.</div>}
     </Card>)) : <Card><Empty t="No documents yet">Documents arrive by upload, the claims inbox or WhatsApp.</Empty></Card>}</div>;
 }
@@ -299,13 +302,13 @@ function Soon({ title, what }: { title: string; what: string }) {
 }
 
 // ------------------------------------------------------------------ shell
-function Side({ route, counts, go }: { route: string; counts: Record<string, number>; go: (r: string) => void }) {
+function Side({ route, counts, go, team }: { route: string; counts: Record<string, number>; go: (r: string) => void; team: boolean }) {
   const on = (k: string) => k === route || (k === 'claims' && route === 'claim');
   return (
     <aside className="side">
       <div className="side-logo"><img src="/aeternix-wordmark.png" alt="Aeternix" /></div>
       <div className="side-prod">Claims Engine</div>
-      <nav className="side-nav" aria-label="Sections">{NAV.map(([h, items]) => (
+      <nav className="side-nav" aria-label="Sections">{[...NAV, ...(team ? [['Aeternix team', TEAM_NAV] as [string, [string, string, string][]]] : [])].map(([h, items]) => (
         <div key={h}><div className="side-h">{h}</div>{items.map(([k, l, ic]) => (
           <a key={k} href={'#' + k} className={cls('nav', on(k) && 'on')} onClick={(e) => { e.preventDefault(); go(k); }}>
             {ic[0] === 'n' && ic.length === 2 ? <span className="navno">{ic[1]}</span> : <Icon n={ic} />}<span>{l}</span>
@@ -322,12 +325,12 @@ function App({ me, signOut }: { me: any; signOut: () => void }) {
   const { data: room } = useLoad<any>(() => call('/product/engine-room'), [], 30000);
   const counts = room ? { needs: room.needs_total, ...Object.fromEntries(Object.entries(room.engines).map(([k, v]: any) => [k, v.waiting])) } : {};
   const { route, arg } = loc;
-  const page = route === 'engine' ? <EngineRoom /> : route === 'needs' ? <Needs /> : route === 'claims' ? <Claims arg={arg} /> : route === 'claim' && arg ? <ClaimView id={arg} /> : Screens[route] ? React.createElement(Screens[route])
+  const page = route === 'engine' ? <EngineRoom /> : route === 'needs' ? <Needs /> : route === 'claims' ? <Claims arg={arg} /> : route === 'claim' && arg ? <ClaimView id={arg} /> : Screens[route] ? React.createElement(Screens[route]) : isTeamRoute(route) ? <Team route={route} />
     : <Soon title={NAV.flatMap(([, i]) => i).find(([k]) => k === route)?.[1] || 'Engine room'} what={ENGINES.find((e) => e.id === route)?.job || ''} />;
   return (
     <Ctx.Provider value={{ go, openClaim, me, counts }}>
       <div className="app">
-        <Side route={route} counts={counts} go={go} />
+        <Side route={route} counts={counts} go={go} team={!!me.staff_role || ['owner', 'admin'].includes(me.role)} />
         <div className="main">
           <header className="topbar">
             <span className="grow ell sm muted">{me.hospital?.name}</span>

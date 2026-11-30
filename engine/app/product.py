@@ -19,7 +19,8 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from . import rules_engine
+from . import intake, rules_engine
+from . import state_machine as sm
 from .auth import User, current_user
 from .db import tx
 
@@ -287,7 +288,7 @@ def claim(case_id: str, user: User = Depends(current_user)):
         x["payments"] = q("select amount, tds, utr, match_method, status, created_at from payments where case_id=%(c)s")
         x["queries"] = q("""select query_ref, round_no, ask_no, text, label, status, created_at from query_asks where case_id=%(c)s
                             order by round_no, ask_no""")
-        x["replies"] = q("""select query_ref, round_no, draft_version, subject, signed_name, signed_at, sent_at, outcome, created_at
+        x["replies"] = q("""select id, body, signoff_role, query_ref, round_no, draft_version, subject, signed_name, signed_at, sent_at, outcome, created_at
                             from query_replies where case_id=%(c)s order by created_at desc""")
         x["outcome"] = c.execute("select * from claim_outcomes where case_id=%s", (case_id,)).fetchone()
         x["rules_for_payer"] = len(rules_engine.layers("insurer", None, ((c.execute("select rules from payers where id=%s", (x["payer_id"],)).fetchone()
@@ -295,6 +296,8 @@ def claim(case_id: str, user: User = Depends(current_user)):
         x["needs"] = needs(c, h, case_id)
     x["next"] = next_step(x, x["needs"][0] if x["needs"] else None)
     x["steps"] = steps(x)
+    x["allowed_events"] = sm.allowed_events(x["stage"], user.role)
+    x["doc_types"] = intake.DOC_TYPES
     return x
 
 

@@ -8,6 +8,7 @@ import { supabase } from '../app/lib/api';
 import type { Session } from '@supabase/supabase-js';
 
 const ENGINE = import.meta.env.VITE_ENGINE_URL as string;
+const EMBED = new URLSearchParams(window.location.search).has('embed');   // shown inside the product UI: no header
 let HOSPITAL = localStorage.getItem('ax.console.hospital') || '';
 
 async function call<T = any>(path: string, init: RequestInit = {}, raw = false): Promise<T> {
@@ -636,7 +637,7 @@ function Console() {
   }
   return (
     <div className="min-h-screen bg-surface">
-      <header className="flex items-center gap-4 bg-rail px-5 py-3 text-white">
+      {!EMBED && <header className="flex items-center gap-4 bg-rail px-5 py-3 text-white">
         <span className="font-serif text-[18px]">Aeternix console</span>
         {me.grants?.length > 1 ? (
           <select className="rounded bg-white/10 px-2 py-1 text-[13px]" value={me.hospital.id}
@@ -648,7 +649,7 @@ function Console() {
           <button key={k} className="text-[13px] opacity-80 hover:opacity-100" onClick={() => setView({ tab: 'claims', page: k })}>{l}</button>))}
         <span className="flex-1" /><span className="text-[13px] opacity-80">{me.name} · {me.staff_role || me.role}</span>
         <button className="text-[13px] underline opacity-80" onClick={() => supabase.auth.signOut()}>Sign out</button>
-      </header>
+      </header>}
       <main className="mx-auto max-w-6xl px-5 py-6">
         {view.page === 'cost' ? <Cost back={() => setView({ tab: 'claims' })} /> : view.page === 'knowledge' ? <Knowledge />
           : view.page === 'payers' ? <Payers /> : view.page === 'models' ? <Models /> : view.imp ? <ImportView id={view.imp} back={() => setView({ tab: 'claims' })} tab={view.tab} setTab={(t) => setView({ ...view, tab: t })} />
