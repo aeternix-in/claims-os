@@ -235,3 +235,48 @@ def match_credits(credits: list[dict], claims: list[dict], window_days: int = 10
             done |= set(ids)
             matched_credits.add(cr["id"])
     return out
+
+
+LETTER_SCHEMA = {"type": "object", "properties": {
+    "kind": {"type": "string", "enum": ["settlement_advice", "query", "rejection", "final_approved", "other"]},
+    "claim_no": {"type": ["string", "null"]}, "preauth_no": {"type": ["string", "null"]},
+    "claimed": {"type": ["number", "null"]}, "settled": {"type": ["number", "null"]}, "tds": {"type": ["number", "null"]},
+    "net": {"type": ["number", "null"]}, "utr": {"type": ["string", "null"]},
+    "deductions": {"type": "array", "items": {"type": "object", "properties": {
+        "amount": {"type": "number"}, "reason_text": {"type": "string"}}, "required": ["amount", "reason_text"]}}},
+    "required": ["kind", "deductions"]}
+
+
+def needs_model(L: dict) -> bool:
+    """The rules reader didn't get a usable letter: unknown kind, a settlement without amounts, or lines that don't add up."""
+    return L["kind"] == "other" or (L["kind"] == "settlement_advice" and (L["settled"] is None or L["claimed"] is None or L["sum_ok"] is False))
+
+
+def read_letter(text: str, *, hospital_id=None, case_id=None) -> dict:
+    """Rules first; the model only when the rules can't read it (scans, unusual layouts). A model answer is accepted
+    only if its own numbers are consistent (deductions sum to claimed - settled within Rs 1); otherwise the rules
+    answer stands and the letter goes to review."""
+    L = parse_letter(text)
+    L["reader"] = "rules"
+    if not needs_model(L):
+        return L
+    try:
+        r = gw.call("read_settlement_letter", text, schema=LETTER_SCHEMA, hospital_id=hospital_id, case_id=case_id, run_mode="replay")
+    except gw.GatewayError:
+        return L
+    d = r.data or {}
+    M = {"kind": d.get("kind") or "other", "claim_no": d.get("claim_no"), "preauth_no": d.get("preauth_no"),
+         "policy_no": L.get("policy_no"), "utr": d.get("utr"), "date": L.get("date"), "text": L.get("text"),
+         **{k: (Decimal(str(d[k])) if d.get(k) is not None else None) for k in ("claimed", "settled", "tds", "net")},
+         "deductions": [{"amount": Decimal(str(x["amount"])), "reason_text": x["reason_text"]} for x in d.get("deductions") or []],
+         "reader": "model"}
+    if M["kind"] == "settlement_advice" and M["claimed"] is not None and M["settled"] is not None:
+        M["sum_ok"] = abs(sum((x["amount"] for x in M["deductions"]), Decimal(0)) - (M["claimed"] - M["settled"])) <= 1
+        if not M["sum_ok"]:
+            L["model_disagreed"] = True
+            return L
+    else:
+        M["sum_ok"] = None
+    if M["kind"] == "query" and not M["text"]:
+        M["text"] = text[:1000]
+    return M

@@ -48,6 +48,7 @@ PURPOSES: dict[str, Purpose] = {p.name: p for p in [
     Purpose("clinical_defence", "3 Scrubber", "large", "Answer the fixed clinical-defence questions from the record"),
     Purpose("classify_payer_message", "5 Submission & Tracking", "small", "Classify a message from a payer"),
     Purpose("read_settlement_letter", "5 Submission & Tracking", "mid", "Read a settlement letter"),
+    Purpose("map_deduction_reason", "5 Submission & Tracking", "small", "Map a deduction's reason text to the fixed reason list"),
     Purpose("split_query", "6 Query", "small", "Split a query into asks and classify each"),
     Purpose("draft_reply", "6 Query", "mid", "Draft a reply from retrieved evidence, every sentence cited"),
     Purpose("check_draft", "6 Query", "small", "Check a draft against its sources"),

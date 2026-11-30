@@ -441,6 +441,17 @@ saw. Predictions are append-only. Freezing records the commit, a fingerprint of 
 and is refused if the code or rules changed since the run. Reviewer corrections go to `POST /labels`; only the scorer
 reads them (a test enforces it).
 
+**The internal console** is at `/console/` (staff only; sign in with an Aeternix staff account). Imports: upload a
+bundle, watch the jobs, map an unknown register. Per import: the claims table; the review queue (confirm or fix
+document links, settle letter/register conflicts, match bank credits the matcher refused, code deductions it
+couldn't); Replay runs (start, development numbers, freeze, report PDF). Reviewer decisions are kept when outcomes
+are rebuilt. Review actions: `GET /imports/<id>/review`, `POST /imports/<id>/documents/<doc>/link`,
+`POST /imports/<id>/cases/<case>/resolve`, `POST /imports/<id>/credits/<txn>/match`.
+
+**Scanned letters.** The rules read text-layer letters. When they can't (a scan through OCR, an odd layout, lines that
+don't add up), the model reads it (`read_settlement_letter`); its answer is used only if its own deductions add up to
+claimed minus settled, otherwise the letter goes to review. Unclear deduction reasons go to `map_deduction_reason`.
+
 **Synthetic bundle.** `python engine/tests/bundle.py /tmp/bundle.zip` writes a 50-claim bundle with an answer key
 (see the docstring). `tests/test_replay_live.py` is the Gate-1 acceptance suite over it.
 

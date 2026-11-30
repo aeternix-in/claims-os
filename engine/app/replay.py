@@ -482,13 +482,13 @@ def link(c, job):
     # learn uhid / ip from documents that link by claim or pre-auth number, so later documents can use them
     by_case = {x["id"]: x for x in cases}
     result: dict = {}
-    for _ in range(2):
+    for rnd in range(3):                       # name+DOA only on the last pass, after UHID/IP have been learned
         for d in docs:
             if d["id"] in result:
                 continue
             ids = identifiers(d["text"] or "")
             cid, method, conf = link_document(ids, cases)
-            if cid:
+            if cid and (method != "name_doa" or rnd == 2):
                 result[d["id"]] = (cid, method, conf)
                 x = by_case[cid]
                 for k in ("uhid", "ip_no", "policy_no"):
@@ -511,6 +511,8 @@ def link(c, job):
         counts[method] = counts.get(method, 0) + 1
     unlinked = [d for d in docs if d["id"] not in result]
     for d in unlinked:
+        if c.execute("select 1 from tasks where import_id=%s and title=%s and status='open'", (imp["id"], f"Link document {d['source_ref']} to a claim"[:200])).fetchone():
+            continue
         c.execute("""insert into tasks (hospital_id, import_id, kind, role, title, due_at) values (%s,%s,'other','reviewer',%s, now() + interval '2 days')""",
                   (hid, imp["id"], f"Link document {d['source_ref']} to a claim"[:200]))
     for x in cases:
@@ -583,7 +585,7 @@ def outcomes(c, job):
         for d in c.execute("""select d.id, d.effective_at, string_agg(p.text, E'\\n' order by p.page) as text from documents d
                               join document_pages p on p.document_id=d.id where d.case_id=%s and d.doc_type='payer_letter'
                               group by d.id order by d.effective_at""", (cid,)).fetchall():
-            L = tracking.parse_letter(d["text"] or "")
+            L = tracking.read_letter(d["text"] or "", hospital_id=str(hid), case_id=str(cid))
             stats["letters"] += 1
             kind = {"settlement_advice": "settlement_advice", "query": "query", "rejection": "rejection",
                     "final_approved": "final_approved"}.get(L["kind"])
@@ -592,7 +594,7 @@ def outcomes(c, job):
             ev = c.execute("""insert into payer_events (hospital_id, case_id, kind, amount, reference, document_id, received_at, details, source)
                               values (%s,%s,%s,%s,%s,%s,%s,%s,'letter') returning id""",
                            (hid, cid, kind, L["settled"], L["utr"] or L["claim_no"], d["id"], d["effective_at"],
-                            Jsonb({"text": L["text"]} if L["text"] else {}))).fetchone()
+                            Jsonb({"reader": L["reader"], **({"text": L["text"]} if L["text"] else {})}))).fetchone()
             if kind == "query":
                 o["queried"] = True
             if kind == "rejection":
@@ -622,10 +624,14 @@ def outcomes(c, job):
                 o["conflicts"].append({"field": k, "letter": str(o[k]), "register": str(v)})
         if (m.get("status") or "").lower().startswith("reject"):
             o["rejected"] = True
-        if o["conflicts"]:
+        decided = (c.execute("select overrides from claim_outcomes where case_id=%s", (cid,)).fetchone() or {}).get("overrides") or {}
+        open_conf = [x for x in o["conflicts"] if x["field"] not in decided]
+        if open_conf:
             stats["conflicts"] += 1
-            c.execute("""insert into tasks (hospital_id, case_id, kind, role, title, due_at) values (%s,%s,'other','reviewer',%s, now() + interval '2 days')""",
-                      (hid, cid, f"Outcome conflict on {cs['claim_no'] or 'claim'}: " + ", ".join(x["field"] for x in o["conflicts"])))
+            title = f"Outcome conflict on {cs['claim_no'] or 'claim'}: " + ", ".join(x["field"] for x in open_conf)
+            if not c.execute("select 1 from tasks where case_id=%s and title=%s and status='open'", (cid, title)).fetchone():
+                c.execute("""insert into tasks (hospital_id, case_id, import_id, kind, role, title, due_at)
+                             values (%s,%s,%s,'other','reviewer',%s, now() + interval '2 days')""", (hid, cid, imp["id"], title))
         out[cid] = (cs, o)
     # bank
     # every credit of the hospital not already matched: a statement sent twice, or overlapping months, is one ledger
@@ -636,11 +642,16 @@ def outcomes(c, job):
     c.execute("delete from payments where status='unmatched' and bank_txn_id = any(%s)", ([x["id"] for x in credits],))
     claims = [{"case_id": cid, "payer": cs["payer"], "tpa": cs["tpa"], "utr": o["utr"], "settled_on": o["settled_on"],
                "net": (o["settled"] - (o["tds"] or 0)) if o["settled"] is not None else None} for cid, (cs, o) in out.items()]
-    c.execute("delete from payments where case_id = any(%s)", (list(out),))
+    c.execute("delete from payments where case_id = any(%s) and coalesce(match_method,'') <> 'manual'", (list(out),))
+    manual = {r["case_id"]: r["amount"] for r in c.execute(
+        "select case_id, amount from payments where case_id = any(%s) and match_method='manual'", (list(out),)).fetchall()}
+    claims = [x for x in claims if x["case_id"] not in manual]
     matches = tracking.match_credits(credits, claims)
-    received: dict = {}
+    received: dict = dict(manual)
     amt = {x["id"]: x for x in credits}
     net = {x["case_id"]: x["net"] for x in claims}
+    ignored = {r["bank_txn_id"] for r in c.execute("select bank_txn_id from payments where status='disputed' and bank_txn_id = any(%s)",
+                                                   ([x["id"] for x in credits],)).fetchall()}
     for mt in matches:
         for cid in mt["case_ids"]:
             got = net[cid] if len(mt["case_ids"]) > 1 else amt[mt["credit_id"]]["amount"]
@@ -650,10 +661,17 @@ def outcomes(c, job):
                       (hid, cid, mt["credit_id"], got, out[cid][1]["tds"], amt[mt["credit_id"]]["utr"], mt["method"]))
     matched_credit_ids = {m["credit_id"] for m in matches}
     for cr in credits:
-        if cr["id"] not in matched_credit_ids:
+        if cr["id"] not in matched_credit_ids and cr["id"] not in ignored:
             c.execute("insert into payments (hospital_id, bank_txn_id, amount, utr, status) values (%s,%s,%s,%s,'unmatched')",
                       (hid, cr["id"], cr["amount"], cr["utr"]))
+    prev = {r["case_id"]: r["overrides"] for r in c.execute(
+        "select case_id, overrides from claim_outcomes where case_id = any(%s)", (list(out),)).fetchall()}
     for cid, (cs, o) in out.items():
+        ov = prev.get(cid) or {}
+        for k, v in ov.items():                    # a reviewer decided this field: it wins, and its conflict is closed
+            o[k] = tracking.parse_date(v) if k == "settled_on" else v if k == "utr" else Decimal(str(v))
+            o["sources"][k] = "reviewer"
+            o["conflicts"] = [x for x in o["conflicts"] if x["field"] != k]
         deducted = (o["claimed"] - o["settled"]) if o["claimed"] is not None and o["settled"] is not None else None
         if cid in received:
             o["sources"]["received"] = "bank"
@@ -1040,3 +1058,180 @@ def render_pdf(hospital: str, imp: dict, run: dict, dev: dict, hold: dict | None
     w("Every prediction was made with the time cursor at the checkpoint: the engine saw only documents dated on or before it. "
       "Payer outcomes, settlement letters and bank credits were used only to score.")
     return bytes(p.output())
+
+
+# ---------------------------------------------------------------- review queue (the internal console)
+def _rebuild(c, hid, import_id: str, why: str):
+    """Outcomes and the report are rebuilt after any reviewer decision; decisions are kept (overrides, manual links)."""
+    jobs.enqueue(c, hospital_id=str(hid), engine="replay", kind="replay.outcomes", payload={"import_id": import_id},
+                 run_mode="replay", key=f"rebuild:{import_id}:{datetime.now(timezone.utc).timestamp()}:{why}")
+
+
+def _own_import(c, import_id, user):
+    imp = c.execute("select * from imports where id=%s and hospital_id=%s", (import_id, user.hospital_id)).fetchone()
+    if not imp:
+        raise HTTPException(404, "Import not found")
+    return imp
+
+
+@router.get("/imports/{import_id}/cases")
+def import_cases(import_id: str, user: User = Depends(current_user)):
+    _staff(user, write=False)
+    with tx() as c:
+        _own_import(c, import_id, user)
+        return c.execute("""select cs.id, cs.claim_no, pt.full_name as patient, py.name as payer, cs.admitted_at, cs.discharged_at,
+                            cs.procedure_id, cs.billed_amount, o.settled, o.deducted, o.received, o.queried, o.complete,
+                            jsonb_array_length(coalesce(o.conflicts,'[]')) as conflicts,
+                            (select count(*) from documents d where d.case_id=cs.id) as documents,
+                            (select count(*) from documents d where d.case_id=cs.id and d.link_confidence='low') as low_links
+                            from cases cs join patients pt on pt.id=cs.patient_id left join payers py on py.id=cs.payer_id
+                            left join claim_outcomes o on o.case_id=cs.id where cs.import_id=%s order by cs.admitted_at""",
+                         (import_id,)).fetchall()
+
+
+@router.get("/imports/{import_id}/review")
+def review(import_id: str, user: User = Depends(current_user)):
+    """Everything in this import a person must decide: documents not linked (or linked only by name and date),
+    outcome conflicts, bank credits nobody matched, deductions the rules couldn't code."""
+    _staff(user, write=False)
+    with tx() as c:
+        _own_import(c, import_id, user)
+        cases = c.execute("""select cs.id, cs.claim_no, pt.full_name as patient, (cs.admitted_at at time zone 'Asia/Kolkata')::date as doa,
+                             py.name as payer, o.settled, o.tds, o.settled_on from cases cs join patients pt on pt.id=cs.patient_id
+                             left join payers py on py.id=cs.payer_id left join claim_outcomes o on o.case_id=cs.id
+                             where cs.import_id=%s""", (import_id,)).fetchall()
+        docs = c.execute("""select d.id, d.source_ref, d.doc_type, d.link_method, d.link_confidence, d.case_id, d.effective_at,
+                            left(string_agg(p.text, E'\\n' order by p.page), 600) as preview
+                            from documents d join document_pages p on p.document_id=d.id
+                            where d.import_id=%s and (d.case_id is null or d.link_confidence='low') group by d.id order by d.source_ref""",
+                         (import_id,)).fetchall()
+        for d in docs:
+            ids = identifiers(d.pop("preview") or "")
+            d["read"] = {k: str(v) for k, v in ids.items() if k != "printed"}
+            name = _pname(ids.get("patient_name"))
+            d["candidates"] = sorted(
+                ({"case_id": x["id"], "claim_no": x["claim_no"], "patient": x["patient"], "doa": x["doa"],
+                  "score": round(jaro_winkler(_pname(x["patient"]), name), 3) if name else 0} for x in cases),
+                key=lambda x: (-(x["doa"] == ids.get("doa")), -x["score"]))[:5]
+        conflicts = c.execute("""select cs.id as case_id, cs.claim_no, o.conflicts from claim_outcomes o join cases cs on cs.id=o.case_id
+                                 where cs.import_id=%s and jsonb_array_length(o.conflicts) > 0""", (import_id,)).fetchall()
+        credits = c.execute("""select b.id, b.txn_date, b.narration, b.reference, b.amount, b.utr from bank_transactions b
+                               where b.hospital_id=%s and not exists (select 1 from payments p where p.bank_txn_id=b.id
+                                     and p.status in ('matched','disputed')) order by b.txn_date""", (user.hospital_id,)).fetchall()
+        open_cases = [x for x in cases if x["settled"] is not None and not c.execute(
+            "select 1 from payments where case_id=%s and status='matched'", (x["id"],)).fetchone()]
+        for cr in credits:
+            cr["candidates"] = sorted(
+                ({"case_id": x["id"], "claim_no": x["claim_no"], "payer": x["payer"], "net": x["settled"] - (x["tds"] or 0),
+                  "settled_on": x["settled_on"]} for x in open_cases),
+                key=lambda x: abs(float(x["net"]) - float(cr["amount"])))[:5]
+        deds = c.execute("""select d.id, cs.claim_no, d.amount, d.reason_text, d.reason_code, d.reason_method, d.cause from deductions d
+                            join cases cs on cs.id=d.case_id where cs.import_id=%s and (d.reason_code='OTHER' or d.reason_method='model')
+                            and not exists (select 1 from labels l where l.target_type='deduction' and l.target_ref=d.id::text)
+                            order by d.amount desc""", (import_id,)).fetchall()
+    return {"documents": docs, "conflicts": conflicts, "credits": credits, "deductions": deds,
+            "counts": {"documents": sum(d["case_id"] is None for d in docs), "low_links": sum(d["case_id"] is not None for d in docs),
+                       "conflicts": len(conflicts), "credits": len(credits), "deductions": len(deds)},
+            "reason_codes": tracking.REASON_CODES}
+
+
+class LinkIn(BaseModel):
+    case_id: str | None          # null = not part of any claim in this import
+
+
+@router.post("/imports/{import_id}/documents/{doc_id}/link")
+def link_by_hand(import_id: str, doc_id: str, body: LinkIn, user: User = Depends(current_user)):
+    _staff(user, write=False)
+    with tx() as c:
+        _own_import(c, import_id, user)
+        d = c.execute("select id, source_ref from documents where id=%s and import_id=%s", (doc_id, import_id)).fetchone()
+        if not d:
+            raise HTTPException(404, "Document not in this import")
+        if body.case_id and not c.execute("select 1 from cases where id=%s and import_id=%s", (body.case_id, import_id)).fetchone():
+            raise HTTPException(422, "That claim is not in this import")
+        c.execute("update documents set case_id=%s, link_method='manual', link_confidence=%s where id=%s",
+                  (body.case_id, "high" if body.case_id else None, doc_id))
+        c.execute("update extracted_fields set case_id=%s where document_id=%s", (body.case_id, doc_id))
+        c.execute("update tasks set status='done', done_at=now() where import_id=%s and title=%s and status='open'",
+                  (import_id, f"Link document {d['source_ref']} to a claim"[:200]))
+        if body.case_id:
+            c.execute("delete from bill_lines where case_id=%s", (body.case_id,))
+            _hydrate(c, body.case_id, {})
+        _rebuild(c, user.hospital_id, import_id, "link")
+    return {"ok": True}
+
+
+class ResolveIn(BaseModel):
+    field: str
+    value: str
+
+
+@router.post("/imports/{import_id}/cases/{case_id}/resolve")
+def resolve_conflict(import_id: str, case_id: str, body: ResolveIn, user: User = Depends(current_user)):
+    if body.field not in ("claimed", "settled", "tds", "utr", "settled_on"):
+        raise HTTPException(422, "Unknown outcome field")
+    if body.field == "settled_on" and not tracking.parse_date(body.value):
+        raise HTTPException(422, "Date as dd/mm/yyyy")
+    if body.field in ("claimed", "settled", "tds") and tracking.money(body.value) is None:
+        raise HTTPException(422, "Amount in rupees")
+    _staff(user, write=False)
+    with tx() as c:
+        _own_import(c, import_id, user)
+        if not c.execute("select 1 from claim_outcomes o join cases cs on cs.id=o.case_id where o.case_id=%s and cs.import_id=%s",
+                         (case_id, import_id)).fetchone():
+            raise HTTPException(404, "Claim not in this import")
+        c.execute("update claim_outcomes set overrides = overrides || jsonb_build_object(%s::text, %s::text) where case_id=%s",
+                  (body.field, body.value.strip(), case_id))
+        c.execute("update tasks set status='done', done_at=now() where case_id=%s and title like 'Outcome conflict%%' and status='open'", (case_id,))
+        _rebuild(c, user.hospital_id, import_id, "resolve")
+    return {"ok": True}
+
+
+class MatchIn(BaseModel):
+    case_ids: list[str] = []
+    ignore: bool = False         # not a claim payment (interest, refund...)
+    note: str = ""
+
+
+@router.post("/imports/{import_id}/credits/{txn_id}/match")
+def match_by_hand(import_id: str, txn_id: str, body: MatchIn, user: User = Depends(current_user)):
+    _staff(user, write=False)
+    with tx() as c:
+        _own_import(c, import_id, user)
+        cr = c.execute("select * from bank_transactions where id=%s and hospital_id=%s", (txn_id, user.hospital_id)).fetchone()
+        if not cr:
+            raise HTTPException(404, "Credit not found")
+        if c.execute("select 1 from payments where bank_txn_id=%s and status in ('matched','disputed')", (txn_id,)).fetchone():
+            raise HTTPException(409, "Already decided")
+        c.execute("delete from payments where bank_txn_id=%s and status='unmatched'", (txn_id,))
+        if body.ignore:
+            c.execute("insert into payments (hospital_id, bank_txn_id, amount, utr, status, match_method) values (%s,%s,%s,%s,'disputed','manual')",
+                      (user.hospital_id, txn_id, cr["amount"], cr["utr"]))
+        else:
+            if not body.case_ids:
+                raise HTTPException(422, "Pick the claims this credit paid, or mark it not a claim payment")
+            rows = c.execute("""select cs.id, o.settled - coalesce(o.tds,0) as net, o.tds from cases cs join claim_outcomes o on o.case_id=cs.id
+                                where cs.id = any(%s::uuid[]) and cs.import_id=%s""", (body.case_ids, import_id)).fetchall()
+            if len(rows) != len(body.case_ids) or any(r["net"] is None for r in rows):
+                raise HTTPException(422, "Every claim must be in this import and have a settled amount")
+            total = sum(Decimal(r["net"]) for r in rows)
+            if abs(total - Decimal(cr["amount"])) > len(rows):
+                raise HTTPException(422, f"Claims add up to Rs {total:,.0f}; the credit is Rs {cr['amount']:,.0f}")
+            for r in rows:
+                amt = cr["amount"] if len(rows) == 1 else r["net"]
+                c.execute("""insert into payments (hospital_id, case_id, bank_txn_id, amount, tds, utr, match_method, match_score, status)
+                             values (%s,%s,%s,%s,%s,%s,'manual',1,'matched')""", (user.hospital_id, r["id"], txn_id, amt, r["tds"], cr["utr"]))
+        _rebuild(c, user.hospital_id, import_id, "match")
+    return {"ok": True}
+
+
+@router.get("/replay/runs")
+def list_runs(import_id: str | None = None, user: User = Depends(current_user)):
+    _staff(user, write=False)
+    with tx() as c:
+        return c.execute("""select r.id, r.import_id, i.filename, r.status, r.frozen, r.frozen_at, r.commit_sha, r.rulebook, r.created_at,
+                            jsonb_array_length(r.split->'dev') as dev, jsonb_array_length(r.split->'holdout') as holdout,
+                            r.metrics->'final_filed'->'catch_rate_rupees' as holdout_catch
+                            from replay_runs r join imports i on i.id=r.import_id
+                            where r.hospital_id=%s and (%s::uuid is null or r.import_id=%s::uuid) order by r.created_at desc""",
+                         (user.hospital_id, import_id, import_id)).fetchall()

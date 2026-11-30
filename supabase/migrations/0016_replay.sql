@@ -221,3 +221,6 @@ end $$;
 -- work that belongs to an import rather than a claim (map the register, link a stray document)
 alter table tasks alter column case_id drop not null;
 alter table tasks add column import_id uuid references imports(id) on delete cascade;
+
+-- a reviewer's decision on a conflicting outcome field survives rebuilding the outcomes
+alter table claim_outcomes add column overrides jsonb not null default '{}';

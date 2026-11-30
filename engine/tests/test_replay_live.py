@@ -241,4 +241,58 @@ def test_only_the_scorer_reads_labels():
     readers = [p.name for p in app_dir.glob("*.py") if re.search(r"from labels|join labels", p.read_text())]
     assert readers == ["replay.py"]
     src = (app_dir / "replay.py").read_text()
-    assert src.count("from labels") == 1 and "def _labelled_codes" in src
+    # the scorer reads values; the review queue only asks "has a person coded this yet"
+    assert src.count("from labels") == 2 and "def _labelled_codes" in src
+    assert "not exists (select 1 from labels" in src
+
+
+def test_review_queue_decisions_survive_rebuilds(world):
+    c, H, raw, imp, key, jobs = world["c"], world["H"], world["raw"], world["imp"], world["key"], world["jobs"]
+    rev = H("rev@aeternix.in")
+    cs = _cases(raw, imp)
+    q = c.get(f"/imports/{imp}/review", headers=rev).json()
+    assert q["counts"]["conflicts"] == 2
+    assert q["counts"]["low_links"] >= 3                       # name+DOA links shown for a person to confirm
+    refs = {(x["utr"] or x["reference"]) for x in q["credits"]}
+    same = [k for k, v in key["bank"].items() if k.startswith("SAME") and v is None]
+    assert set(same) <= refs
+
+    # 1. a document detached by mistake, then linked back by hand
+    d = raw.execute("select id, source_ref from documents where import_id=%s and doc_type='discharge_summary' limit 1", (imp,)).fetchone()
+    right = cs[key["links"][d["source_ref"]]]["id"]
+    assert c.post(f"/imports/{imp}/documents/{d['id']}/link", headers=rev, json={"case_id": None}).status_code == 200
+    assert any(x["id"] == str(d["id"]) for x in c.get(f"/imports/{imp}/review", headers=rev).json()["documents"])
+    assert c.post(f"/imports/{imp}/documents/{d['id']}/link", headers=rev, json={"case_id": str(right)}).status_code == 200
+
+    # 2. a conflict decided by a reviewer
+    k = key["conflicts"][0]
+    assert c.post(f"/imports/{imp}/cases/{cs[k]['id']}/resolve", headers=rev, json={"field": "settled", "value": "abc"}).status_code == 422
+    assert c.post(f"/imports/{imp}/cases/{cs[k]['id']}/resolve", headers=rev,
+                  json={"field": "settled", "value": str(key["claims"][k]["settled"])}).status_code == 200
+
+    # 3. the two identical credits: a person says which claim each paid; the interest credit is not a claim payment
+    pair = [x for x in q["credits"] if (x["utr"] or x["reference"]) in same]
+    owners = [cn for cn, v in key["claims"].items() if v["net"] == float(pair[0]["amount"]) and v["payer"] == "Insurer B"]
+    assert len(owners) == 2
+    bad = c.post(f"/imports/{imp}/credits/{pair[0]['id']}/match", headers=rev, json={"case_ids": [str(cs[owners[0]]["id"]), str(cs[owners[1]]["id"])]})
+    assert bad.status_code == 422                               # two claims don't add up to one credit
+    for cr, cn in zip(pair, owners):
+        assert c.post(f"/imports/{imp}/credits/{cr['id']}/match", headers=rev, json={"case_ids": [str(cs[cn]["id"])]}).status_code == 200
+    intr = next(x for x in q["credits"] if (x["reference"] or "").startswith("INT0930"))
+    assert c.post(f"/imports/{imp}/credits/{intr['id']}/match", headers=rev, json={"ignore": True}).status_code == 200
+    assert c.post(f"/imports/{imp}/credits/{intr['id']}/match", headers=rev, json={"ignore": True}).status_code == 409
+
+    jobs.run_pending(ignore_delay=True)
+    jobs.run_pending(ignore_delay=True)
+    after = c.get(f"/imports/{imp}/review", headers=rev).json()
+    assert after["counts"]["conflicts"] == 1 and after["counts"]["documents"] == 0
+    left = {(x["utr"] or x["reference"]) for x in after["credits"]}
+    assert not (set(same) | {intr["reference"]}) & left
+    o = raw.execute("select sources, conflicts from claim_outcomes where case_id=%s", (cs[k]["id"],)).fetchone()
+    assert o["sources"]["settled"] == "reviewer" and o["conflicts"] == []
+    for cn in owners:
+        p = raw.execute("select match_method from payments where case_id=%s and status='matched'", (cs[cn]["id"],)).fetchone()
+        assert p["match_method"] == "manual"
+    d2 = raw.execute("select case_id, link_method from documents where id=%s", (d["id"],)).fetchone()
+    assert d2["case_id"] == right and d2["link_method"] == "manual"
+    assert c.get(f"/imports/{imp}", headers=rev).json()["status"] == "built"

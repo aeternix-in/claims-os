@@ -97,3 +97,28 @@ def test_nhcx_utr_is_certain():
 def test_no_tds_deducted_still_likely():
     p = mt.propose([{"id": "k", "amount": 48000, "narration": "CGHS", "payer_id": "g"}], CASES)
     assert p[0]["confidence"] == "likely" and "did not deduct TDS" in p[0]["why"]
+
+
+def test_letter_model_fallback_only_when_rules_fail_and_only_if_consistent(monkeypatch):
+    from app import gateway as gw
+    from app import tracking
+    fake = gw.FakeProvider()
+    gw.set_provider(fake)
+    monkeypatch.setattr(gw, "_cache_get", lambda *a, **k: None)
+    monkeypatch.setattr(gw, "_cache_put", lambda *a, **k: None)
+    monkeypatch.setattr(gw, "_log", lambda *a, **k: None)
+    try:
+        good = "SETTLEMENT ADVICE\nAmount claimed: Rs 10,000\nDeductions:\nRs 1,000 - Non-payable items\nAmount settled: Rs 9,000\nUTR: HDFCN1234567890"
+        assert tracking.read_letter(good)["reader"] == "rules"
+        scan = "SETTLEMENT ADV1CE  Clm amt 1O,OOO  ded 1,000 toiletries  setld 9,0O0"
+        fake.answer("read_settlement_letter", lambda p, i: {"kind": "settlement_advice", "claimed": 10000, "settled": 9000,
+                                                            "tds": None, "net": None, "utr": None, "claim_no": None, "preauth_no": None,
+                                                            "deductions": [{"amount": 1000, "reason_text": "toiletries"}]})
+        L = tracking.read_letter(scan)
+        assert L["reader"] == "model" and L["sum_ok"] and L["settled"] == 9000
+        fake.answer("read_settlement_letter", lambda p, i: {"kind": "settlement_advice", "claimed": 10000, "settled": 9000,
+                                                            "deductions": [{"amount": 700, "reason_text": "toiletries"}]})
+        L = tracking.read_letter(scan + " ")
+        assert L["reader"] == "rules" and L.get("model_disagreed")      # inconsistent model answer: not used, goes to review
+    finally:
+        gw.set_provider(None)

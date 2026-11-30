@@ -84,6 +84,11 @@ def make(n: int = 50, seed: int = 7, tag: str = ""):
         unexplained = rnd.random() < 0.06
         queried = rnd.random() < 0.25
         name_only = i in (5, 17, 29)
+        if i == 19:                              # claims 19 and 22 (both Insurer B) end up paid the same amount
+            twin = (los, dod, si, room_limit, single, room_rate, nonpay, no_report, copay, unexplained, long_stay)
+        if i == 22:
+            los, _, si, room_limit, single, room_rate, nonpay, no_report, copay, unexplained, long_stay = twin
+            dod = doa + timedelta(days=los)
         folder = f"claims/{claim_no}" if i % 5 else f"claims/{name.replace(' ', '_')}_{doa:%b}"
         base = [("room", "Single room" if single else "General ward", los, room_rate),
                 ("consult", "Consultant visits", los, 1200), ("ot", "OT charges", 1, 22000),
@@ -196,8 +201,7 @@ def make(n: int = 50, seed: int = 7, tag: str = ""):
     batch = [b[2], b[3]]                       # one credit paying two claims, no UTR
     special |= {x["claim"] for x in batch}
     same = [b[6], b[7]]                         # two identical credits in one window, no UTR: must not be auto-matched
-    same[1]["net"] = same[0]["net"]
-    key["claims"][same[1]["claim"]]["net"] = same[0]["net"]
+    assert same[0]["net"] == same[1]["net"]
     special |= {x["claim"] for x in same}
     no_utr = [by_payer["Insurer C"][4]]         # matched by exact amount within 10 days
     special |= {x["claim"] for x in no_utr}

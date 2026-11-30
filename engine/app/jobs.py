@@ -89,7 +89,7 @@ def emit(c, *, hospital_id: str, name: str, case_id: str | None = None, payload:
                     (hospital_id, case_id, name, run_mode, Jsonb(payload, dumps=_dumps))).fetchone()["id"]
     for engine, kind in CATALOGUE.get(name, []):
         enqueue(c, hospital_id=hospital_id, engine=engine, kind=kind, payload=payload, case_id=case_id,
-                run_mode=run_mode, event_id=eid)
+                run_mode=run_mode, event_id=eid, key=f"event:{eid}:{engine}:{kind}")   # one job per event; a repeated event is new work
     return eid
 
 

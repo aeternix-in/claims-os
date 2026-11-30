@@ -7,6 +7,6 @@ export default defineConfig({
   plugins: [react()],
   build: {
     chunkSizeWarningLimit: 2000,
-    rollupOptions: { input: { main: resolve(__dirname, 'index.html'), demo: resolve(__dirname, 'demo/index.html'), live: resolve(__dirname, 'live/index.html'), classic: resolve(__dirname, 'classic/index.html') } },
+    rollupOptions: { input: { main: resolve(__dirname, 'index.html'), demo: resolve(__dirname, 'demo/index.html'), live: resolve(__dirname, 'live/index.html'), classic: resolve(__dirname, 'classic/index.html'), console: resolve(__dirname, 'console/index.html') } },
   },
 });

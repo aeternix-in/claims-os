@@ -63,14 +63,16 @@ def current_user(request: Request, cred: HTTPAuthorizationCredentials = Depends(
                         (claims["sub"],)).fetchone()
         staff = None if row else c.execute("select full_name, role from aeternix_staff where user_id=%s and active",
                                            (claims["sub"],)).fetchone()
-        grants = [str(g["hospital_id"]) for g in c.execute("select hospital_id from staff_grants where user_id=%s",
-                                                             (claims["sub"],)).fetchall()] if staff else []
+        named = c.execute("""select g.hospital_id as id, h.name from staff_grants g join hospitals h on h.id=g.hospital_id
+                             where g.user_id=%s order by h.name""", (claims["sub"],)).fetchall() if staff else []
+        grants = [str(g["id"]) for g in named]
     if row:
         user = User(claims["sub"], str(row["hospital_id"]), row["role"], row["full_name"])
     elif staff:
         want = request.headers.get("x-hospital") or (grants[0] if len(grants) == 1 else None)
         if not want:
-            raise HTTPException(400, {"code": "choose_hospital", "message": "Choose a hospital (X-Hospital header)", "grants": grants})
+            raise HTTPException(400, {"code": "choose_hospital", "message": "Choose a hospital (X-Hospital header)",
+                                         "grants": [{"id": str(g["id"]), "name": g["name"]} for g in named]})
         if want not in grants:
             raise HTTPException(403, {"code": "no_grant", "message": "You have no grant for that hospital"})
         user = User(claims["sub"], want, STAFF_ROLE_AS[staff["role"]], staff["full_name"], staff_role=staff["role"])
