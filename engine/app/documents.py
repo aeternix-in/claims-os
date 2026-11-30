@@ -73,9 +73,9 @@ async def upload(case_id: str, file: UploadFile = File(...), doc_type: str | Non
                         (user.hospital_id, case_id, digest, path, file.filename, mime, final_type, len(result.pages),
                          user.id, result.method, Jsonb(result.page_types), Jsonb(result.scores), bool(doc_type), len(data),
                          ai_status)).fetchone()
-        for i, (text, pt) in enumerate(zip(result.pages, result.page_types), start=1):
-            c.execute("insert into document_pages (document_id, hospital_id, page, text, page_type) values (%s,%s,%s,%s,%s)",
-                      (doc["id"], user.hospital_id, i, text, pt))
+        for i, (text, pt, q) in enumerate(zip(result.pages, result.page_types, result.quality), start=1):
+            c.execute("insert into document_pages (document_id, hospital_id, page, text, page_type, quality, quality_notes) values (%s,%s,%s,%s,%s,%s,%s)",
+                      (doc["id"], user.hospital_id, i, text, pt, q[0], Jsonb(q[1])))
         for f in fields:
             c.execute("""insert into extracted_fields (hospital_id, case_id, document_id, name, value, original_value, page,
                          start_pos, end_pos, snippet, method, confidence, quote, sources, flags, needs_review, reader)

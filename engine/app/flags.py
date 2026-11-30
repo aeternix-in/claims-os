@@ -43,11 +43,15 @@ def task_for(r: dict) -> tuple[str, str]:
 def due_at(c, case_id: str, stage: str) -> datetime:
     """From the claim's clocks: pre-auth 1 h (IRDAI), final approval 3 h (IRDAI), claim file by the payer's window."""
     now = datetime.now(timezone.utc)
+    k = c.execute("""select py.rules->'clocks' as k from cases cs left join payers py on py.id=cs.payer_id where cs.id=%s""",
+                  (case_id,)).fetchone()
+    k = (k or {}).get("k") or {}
     if stage == "preauth":
-        return now + timedelta(hours=1)
+        return now + timedelta(minutes=int(k.get("preauth_minutes") or 60))
     if stage == "discharge":
-        return now + timedelta(hours=3)
-    r = c.execute("""select cs.discharged_at, coalesce((py.rules->>'claim_file_window_days')::int, 30) as days
+        return now + timedelta(minutes=int(k.get("final_minutes") or 180))
+    r = c.execute("""select cs.discharged_at, coalesce((py.rules->'clocks'->>'claim_file_days')::int,
+                     (py.rules->>'claim_file_window_days')::int, 30) as days
                      from cases cs left join payers py on py.id = cs.payer_id where cs.id=%s""", (case_id,)).fetchone()
     if r and r["discharged_at"]:
         return r["discharged_at"] + timedelta(days=r["days"])

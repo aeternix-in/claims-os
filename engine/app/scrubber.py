@@ -21,15 +21,35 @@ RULES_DIR = Path(__file__).resolve().parent.parent / "rules"
 STAGE_FOR_EVENT = {"submit_preauth": "preauth", "request_final_auth": "discharge", "submit_claim": "claim"}
 
 
-@lru_cache
+_FILES: dict = {}
+
+
+def load_yaml(path: Path) -> dict:
+    """Rule files are read again when they change on disk, so an edited clinical.yaml or pack takes effect on the
+    next check without a restart. A file that fails to parse keeps the last good version and logs the error."""
+    m = path.stat().st_mtime_ns
+    hit = _FILES.get(path)
+    if hit and hit[0] == m:
+        return hit[1]
+    try:
+        data = yaml.safe_load(path.read_text()) or {}
+    except yaml.YAMLError:
+        import logging
+        logging.getLogger(__name__).error("rule file %s does not parse; keeping the previous version", path.name)
+        if hit:
+            return hit[1]
+        raise
+    _FILES[path] = (m, data)
+    return data
+
+
 def pack(kind: str) -> dict:
     name = "scheme" if kind == "scheme" else "insurer"
-    return yaml.safe_load((RULES_DIR / "packs" / f"{name}.yaml").read_text())
+    return load_yaml(RULES_DIR / "packs" / f"{name}.yaml")
 
 
-@lru_cache
 def clinical() -> dict:
-    return yaml.safe_load((RULES_DIR / "clinical.yaml").read_text())
+    return load_yaml(RULES_DIR / "clinical.yaml")
 
 
 def _r(rule_id, level, title, detail="", source="", fix="", clinical_=False, evidence=None):
@@ -180,7 +200,7 @@ def run_checks(stage: str, case: dict, payer_kind: str, docs: list[dict], fields
 
     # 6. deadlines
     if stage == "claim" and case.get("discharged_at"):
-        window = rules.get("claim_file_window_days") or p["deadlines"]["claim_file_days_after_discharge"]["default"]
+        window = (rules.get("clocks") or {}).get("claim_file_days") or rules.get("claim_file_window_days") or p["deadlines"]["claim_file_days_after_discharge"]["default"]
         dd = case["discharged_at"].date() if isinstance(case["discharged_at"], datetime) else case["discharged_at"]
         days = (today - dd).days
         if days > window:

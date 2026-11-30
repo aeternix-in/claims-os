@@ -237,13 +237,14 @@ def test_labels_change_the_score_not_the_engine(world, run):
 
 
 def test_only_the_scorer_reads_labels():
+    """Labels feed scores and the review/labelling queues, never an engine: only replay.py touches the table, and
+    nothing replay calls on the engine side (checks.run) is given them."""
     app_dir = Path(__file__).parent.parent / "app"
-    readers = [p.name for p in app_dir.glob("*.py") if re.search(r"from labels|join labels", p.read_text())]
+    readers = [p.name for p in app_dir.glob("*.py") if re.search(r"\b(from|join) labels\b", p.read_text())]
     assert readers == ["replay.py"]
     src = (app_dir / "replay.py").read_text()
-    # the scorer reads values; the review queue only asks "has a person coded this yet"
-    assert src.count("from labels") == 2 and "def _labelled_codes" in src
-    assert "not exists (select 1 from labels" in src
+    run_claims = src[src.index("def run_claims"):src.index("# ---------------------------------------------------------------- scoring")]
+    assert "labels" not in run_claims
 
 
 def test_review_queue_decisions_survive_rebuilds(world):
@@ -296,3 +297,100 @@ def test_review_queue_decisions_survive_rebuilds(world):
     d2 = raw.execute("select case_id, link_method from documents where id=%s", (d["id"],)).fetchone()
     assert d2["case_id"] == right and d2["link_method"] == "manual"
     assert c.get(f"/imports/{imp}", headers=rev).json()["status"] == "built"
+
+
+def test_packet_order_manifest_and_verify(world):
+    c, H, raw, imp = world["c"], world["H"], world["raw"], world["imp"]
+    ops = H("ops@aeternix.in")
+    cid = str(raw.execute("select id from cases where import_id=%s order by admitted_at limit 1", (imp,)).fetchone()["id"])
+    r = c.post(f"/cases/{cid}/packets?stage=claim", headers=ops)
+    assert r.status_code == 200, r.text
+    p = r.json()
+    types = [f["doc_type"] for f in p["files"]]
+    assert "payer_letter" not in types                              # the payer's own letters are never sent back
+    assert types.index("discharge_summary") < types.index("bill") < types.index("policy_card")   # pack order
+    assert [f["order"] for f in p["files"]] == list(range(2, len(types) + 2))
+    v = c.get(f"/packets/{p['id']}/verify", headers=ops).json()
+    assert v["ok"] and v["manifest_sha256"] == p["manifest_sha256"]
+    z = c.get(f"/packets/{p['id']}/download", headers=ops)
+    import io, zipfile
+    names = zipfile.ZipFile(io.BytesIO(z.content)).namelist()
+    assert names[0] == "01_index.pdf" and "manifest.json" in names
+    # tamper with the stored ZIP: verify notices
+    path = raw.execute("select storage_path from packets where id=%s", (p["id"],)).fetchone()["storage_path"]
+    from app import storage
+    from app.config import get_settings
+    fp = Path(get_settings().local_storage_dir) / path
+    zf = zipfile.ZipFile(io.BytesIO(fp.read_bytes()))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as w:
+        for n in zf.namelist():
+            w.writestr(n, b"changed" if n.endswith("bill.pdf") else zf.read(n))
+    fp.write_bytes(out.getvalue())
+    v = c.get(f"/packets/{p['id']}/verify", headers=ops).json()
+    assert not v["ok"] and any("bill" in x for x in v["problems"])
+
+
+def test_fhir_export_per_version(world):
+    c, H, raw, imp = world["c"], world["H"], world["raw"], world["imp"]
+    ops = H("ops@aeternix.in")
+    cid = str(raw.execute("select id from cases where import_id=%s order by admitted_at limit 1", (imp,)).fetchone()["id"])
+    r = c.post(f"/cases/{cid}/fhir", headers=ops).json()
+    assert r["ig_version"].startswith("ABDM FHIR IG")
+    # replay claims lack NHCX participant codes and SNOMED codes, so the export is stored but not valid, with reasons
+    assert r["valid"] is False and r["errors"]
+    assert c.post(f"/cases/{cid}/fhir", headers=ops).json()["bundle_sha256"] == r["bundle_sha256"]   # one export per version
+
+
+def test_page_quality_scored_and_new_rule_families_fire(world, run):
+    raw, imp = world["raw"], world["imp"]
+    q = raw.execute("""select min(p.quality) lo, max(p.quality) hi, count(*) filter (where p.quality is null) nulls
+                       from document_pages p join documents d on d.id=p.document_id where d.import_id=%s""", (imp,)).fetchone()
+    assert q["nulls"] == 0 and 0 <= q["lo"] <= q["hi"] <= 1
+    fired = {f["rule_id"] for p in raw.execute("select flags from replay_predictions where run_id=%s and checkpoint='final_filed'",
+                                               (run,)).fetchall() for f in p["flags"]}
+    assert "consistency.room_days" not in fired                 # synthetic bills charge the right room days
+    assert "arithmetic.bill_total" not in fired                 # and add up
+
+
+def test_payer_clocks_and_rule_layers_via_api(world):
+    c, H, raw = world["c"], world["H"], world["raw"]
+    owner = H("owner@demo.in")
+    pid = str(raw.execute("select id from payers where hospital_id=(select hospital_id from profiles limit 1) limit 1").fetchone()["id"])
+    assert c.put(f"/payers/{pid}/clocks", headers=owner, json={"preauth_minutes": 30, "claim_file_days": 15}).status_code == 200
+    assert raw.execute("select rules->'clocks' k from payers where id=%s", (pid,)).fetchone()["k"] == {"preauth_minutes": 30, "claim_file_days": 15}
+    bad = c.put(f"/payers/{pid}/scrubber-rules", headers=owner, json={"rules": [
+        {"id": "billing.x", "family": "billing", "level": "amber", "when": "bill.lines_total > 10", "title": "t", "source": "MoU"}]})
+    assert bad.status_code == 422                                 # a new expression needs fixtures
+    bad = c.put(f"/payers/{pid}/scrubber-rules", headers=owner, json={"rules": [
+        {"id": "billing.x", "family": "billing", "level": "amber", "when": "bill.lines_total > 10", "title": "t", "source": "MoU",
+         "fixtures": {"fail": [{"bill": {"lines_total": 5}}], "pass": [{"bill": {"lines_total": 1}}]}}]})
+    assert bad.status_code == 422 and "did not fire" in bad.text
+    ok = c.put(f"/payers/{pid}/scrubber-rules", headers=owner, json={"rules": [
+        {"id": "billing.x", "family": "billing", "level": "amber", "when": "bill.lines_total > 10", "title": "t", "source": "MoU",
+         "fixtures": {"fail": [{"bill": {"lines_total": 50}}], "pass": [{"bill": {"lines_total": 1}}]}},
+        {"id": "consistency.room_days", "enabled": False}]})
+    assert ok.status_code == 200, ok.text
+    eff = {r["id"]: r for r in c.get(f"/rules/effective?payer_id={pid}", headers=owner).json()}
+    assert eff["billing.x"]["layer"] == "payer" and "consistency.room_days" not in eff
+    assert c.put(f"/payers/{pid}/scrubber-rules", headers=H("desk@demo.in"), json={"rules": []}).status_code == 403
+    c.put(f"/payers/{pid}/scrubber-rules", headers=owner, json={"rules": []})
+    raw.execute("update payers set rules = rules - 'clocks' where id=%s", (pid,))
+
+
+def test_blind_labelling_hides_the_engine_answer(world):
+    c, H, imp = world["c"], world["H"], world["imp"]
+    rev = H("rev@aeternix.in")
+    n = c.get(f"/labelling/next?import_id={imp}", headers=rev).json()
+    f = n["field"]
+    assert f and "value" not in f and f["page_text"]
+    assert c.get(f"/labelling/reveal/{f['id']}", headers=rev).status_code == 409        # not before labelling
+    raw = world["raw"]
+    truth = raw.execute("select value from extracted_fields where id=%s", (f["id"],)).fetchone()["value"]
+    assert c.post("/labels", headers=rev, json={"target_type": "field", "target_ref": f["id"], "value": {"value": truth}}).status_code == 200
+    r = c.get(f"/labelling/reveal/{f['id']}", headers=rev).json()
+    assert r["agree"] and r["engine"] == truth
+    nxt = c.get(f"/labelling/next?import_id={imp}", headers=rev).json()
+    assert nxt["field"]["id"] != f["id"] and nxt["done"] == 1
+    acc = c.get(f"/labelling/accuracy?import_id={imp}", headers=rev).json()
+    assert acc[f["name"]]["labelled"] == 1 and acc[f["name"]]["accuracy"] == 1.0

@@ -389,9 +389,9 @@ def ingest(c, job):
                                values (%s,null,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'import',%s,%s,%s) returning id""",
                             (hid, f["sha256"], path, f["path"].split("/")[-1], mime, res.doc_type, len(res.pages), res.method,
                              Jsonb(res.page_types), Jsonb(res.scores), len(data), imp["id"], f["path"], eff, src)).fetchone()
-            for i, (text, pt) in enumerate(zip(res.pages, res.page_types), start=1):
-                c.execute("insert into document_pages (document_id, hospital_id, page, text, page_type) values (%s,%s,%s,%s,%s)",
-                          (doc["id"], hid, i, text, pt))
+            for i, (text, pt, q) in enumerate(zip(res.pages, res.page_types, res.quality), start=1):
+                c.execute("insert into document_pages (document_id, hospital_id, page, text, page_type, quality, quality_notes) values (%s,%s,%s,%s,%s,%s,%s)",
+                          (doc["id"], hid, i, text, pt, q[0], Jsonb(q[1])))
             for fl in res.fields:
                 c.execute("""insert into extracted_fields (hospital_id, case_id, document_id, name, value, original_value, page,
                              start_pos, end_pos, snippet, method, needs_review, reader) values (%s,null,%s,%s,%s,%s,%s,%s,%s,%s,%s,false,'rules')""",
@@ -741,6 +741,12 @@ RULE_REASON = {"bill.nonpayable": {"NON_PAYABLE"}, "bill.room_proportion": {"PRO
 def rule_reasons(rule_id: str) -> set[str]:
     if rule_id in RULE_REASON:
         return RULE_REASON[rule_id]
+    if rule_id.startswith("waiting."):
+        return {"WAITING_PERIOD"}
+    if rule_id == "coverage.policy_active":
+        return {"POLICY_EXCLUSION"}
+    if rule_id == "coverage.balance":
+        return {"SUBLIMIT"}
     if rule_id.startswith("doc."):
         return {"DOCUMENT_MISSING"}
     if rule_id.startswith(("clinical.", "defence.")):
@@ -1235,3 +1241,65 @@ def list_runs(import_id: str | None = None, user: User = Depends(current_user)):
                             from replay_runs r join imports i on i.id=r.import_id
                             where r.hospital_id=%s and (%s::uuid is null or r.import_id=%s::uuid) order by r.created_at desc""",
                          (user.hospital_id, import_id, import_id)).fetchall()
+
+
+# ---------------------------------------------------------------- blind labelling (reading accuracy)
+LABEL_FIELDS = ("patient_name", "admission_date", "discharge_date", "diagnosis", "icd10", "policy_number", "total_amount", "uhid")
+
+
+@router.get("/labelling/next")
+def label_next(import_id: str, user: User = Depends(current_user)):
+    """The next field for this person to read off the page themselves. The engine's value is NOT sent: a labeller who
+    sees the machine's answer tends to agree with it. Revealed only after the label is saved."""
+    _staff(user, write=False)
+    with tx() as c:
+        uid = _uid(c, user)
+        if not uid:
+            raise HTTPException(403, "Labels need a signed-in person")
+        f = c.execute("""select f.id, f.name, f.page, f.document_id, d.doc_type, d.filename, d.mime, p.text as page_text
+                         from extracted_fields f join documents d on d.id=f.document_id
+                         join document_pages p on p.document_id=d.id and p.page=f.page
+                         where d.import_id=%s and f.name = any(%s)
+                           and not exists (select 1 from labels l where l.labeller_id=%s and l.target_type='field' and l.target_ref=f.id::text)
+                         order by md5(f.id::text) limit 1""", (import_id, list(LABEL_FIELDS), uid)).fetchone()
+        done = c.execute("""select count(*) n from labels l join extracted_fields f on f.id::text=l.target_ref join documents d on d.id=f.document_id
+                            where l.labeller_id=%s and l.target_type='field' and d.import_id=%s""", (uid, import_id)).fetchone()["n"]
+    return {"field": f, "done": done}
+
+
+@router.get("/labelling/reveal/{field_id}")
+def label_reveal(field_id: str, user: User = Depends(current_user)):
+    """After the label is saved: what the engine read, and whether they agree."""
+    _staff(user, write=False)
+    with tx() as c:
+        uid = _uid(c, user)
+        lab = c.execute("select value from labels where labeller_id=%s and target_type='field' and target_ref=%s", (uid, field_id)).fetchone()
+        if not lab:
+            raise HTTPException(409, "Save your reading first")
+        f = c.execute("""select f.name, f.value from extracted_fields f join documents d on d.id=f.document_id
+                         where f.id=%s and d.hospital_id=%s""", (field_id, user.hospital_id)).fetchone()
+    if not f:
+        raise HTTPException(404, "Field not found")
+    return {"engine": f["value"], "yours": lab["value"].get("value"), "agree": _same(f["name"], f["value"], lab["value"].get("value"))}
+
+
+def _same(name: str, a: str | None, b: str | None) -> bool:
+    from .reader import normalise
+    n = lambda v: re.sub(r"\s+", " ", normalise(name, v or "")).strip().lower()
+    return n(a) == n(b)
+
+
+@router.get("/labelling/accuracy")
+def label_accuracy(import_id: str, user: User = Depends(current_user)):
+    """Reading accuracy per field from blind labels (a scorer: reads labels, never feeds an engine)."""
+    _staff(user, write=False)
+    with tx() as c:
+        rows = c.execute("""select f.name, f.value, l.value as label from labels l join extracted_fields f on f.id::text=l.target_ref
+                            join documents d on d.id=f.document_id
+                            where l.target_type='field' and d.import_id=%s and d.hospital_id=%s""", (import_id, user.hospital_id)).fetchall()
+    out: dict = {}
+    for r in rows:
+        b = out.setdefault(r["name"], {"labelled": 0, "agree": 0})
+        b["labelled"] += 1
+        b["agree"] += _same(r["name"], r["value"], (r["label"] or {}).get("value"))
+    return {k: {**v, "accuracy": round(v["agree"] / v["labelled"], 3), "ci": wilson(v["agree"], v["labelled"])} for k, v in sorted(out.items())}

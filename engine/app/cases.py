@@ -103,6 +103,18 @@ def get_case(case_id: str, user: User = Depends(current_user)):
 QUERY_EVENTS = {"preauth_query": "preauth", "discharge_query": "discharge", "claim_query": "claim"}
 
 
+def payer_clocks(c, case) -> dict:
+    """A payer's own turnaround (from its MoU, in payers.rules.clocks) overrides the hospital's IRDAI defaults."""
+    r = c.execute("select rules->'clocks' as k from payers where id=%s", (case.get("payer_id"),)).fetchone() if case.get("payer_id") else None
+    k = (r or {}).get("k") or {}
+    out = {}
+    if k.get("preauth_minutes"):
+        out["preauthSlaMin"] = int(k["preauth_minutes"])
+    if k.get("final_minutes"):
+        out["dischargeSlaMin"] = int(k["final_minutes"])
+    return out
+
+
 def apply(case_id: str, event: str, payload: dict, user: User, note: str | None = None,
           expected_version: int | None = None, hook=None, open_query: bool = True) -> dict:
     """The ONLY code path that changes a case's stage. `hook(conn, case)` runs inside the same
@@ -116,6 +128,7 @@ def apply(case_id: str, event: str, payload: dict, user: User, note: str | None 
         if expected_version is not None and expected_version != case["version"]:
             raise HTTPException(409, {"code": "stale", "message": "Someone else moved this case; reload"})
         settings = c.execute("select settings from hospitals where id=%s", (user.hospital_id,)).fetchone()["settings"]
+        settings = {**(settings or {}), **payer_clocks(c, case)}
         try:
             sm.plan(case, event, payload, user.role, settings)
         except sm.TransitionError as e:

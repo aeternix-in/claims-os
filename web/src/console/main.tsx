@@ -138,11 +138,12 @@ function ImportView({ id, back, tab, setTab }: { id: string; back: () => void; t
         <Tile label="Paid, matched to bank" value={s.paid_matched} sub={`of ${s.claims}`} />
       </div>}
       {imp.status === 'built' && <>
-        <div className="mb-3 flex gap-1 border-b">{['claims', 'review', 'replay'].map((t) =>
+        <div className="mb-3 flex gap-1 border-b">{['claims', 'review', 'labelling', 'replay'].map((t) =>
           <button key={t} onClick={() => setTab(t)} className={`px-3 py-2 text-[14px] capitalize ${tab === t ? 'border-b-2 border-ink font-medium' : 'text-ink-3'}`}>{t === 'replay' ? 'Replay runs' : t}</button>)}</div>
         {tab === 'claims' && <Claims id={id} />}
         {tab === 'review' && <Review id={id} onChange={reload} />}
         {tab === 'replay' && <Runs id={id} />}
+        {tab === 'labelling' && <Labelling id={id} />}
       </>}
     </div>
   );
@@ -220,6 +221,7 @@ function DocRow({ d, act }: { d: any; act: (c: string | null) => void }) {
           {d.link_method && ` · linked by ${d.link_method} (${d.link_confidence})`}</div></div>
       <select className="input" value={pick} onChange={(e) => setPick(e.target.value)}>
         {d.candidates.map((c: any) => <option key={c.case_id} value={c.case_id}>{c.claim_no} · {c.patient} · {c.doa}{c.score ? ` · ${c.score}` : ''}</option>)}</select>
+      <button className="btn" onClick={() => openDoc(d.id)}>View page</button>
       <button className="btn btn-primary" onClick={() => act(pick)}>{d.case_id === pick ? 'Confirm' : 'Link'}</button>
       <button className="btn-ghost" onClick={() => act(null)}>Not a claim document</button>
     </div>
@@ -240,6 +242,96 @@ function CreditRow({ cr, act }: { cr: any; act: (b: any) => void }) {
         <button className="btn btn-primary" disabled={!sel.length} onClick={() => act({ case_ids: sel })}>Match{sel.length > 1 ? ` (${rs(total)})` : ''}</button>
         <button className="btn-ghost" onClick={() => act({ ignore: true })}>Not a claim payment</button>
       </div>
+    </div>
+  );
+}
+
+/** Opens the original document (PDF or image) from the engine, with the staff token. */
+async function docUrl(id: string): Promise<string> {
+  const res: Response = await call(`/documents/${id}/file`, {}, true);
+  if ((res.headers.get('content-type') || '').includes('json')) return (await res.json()).url;
+  return URL.createObjectURL(await res.blob());
+}
+async function openDoc(id: string) { window.open(await docUrl(id), '_blank'); }
+
+// ------------------------------------------------------------------ Blind labelling
+function Labelling({ id }: { id: string }) {
+  const [n, setN] = useState<any>(null);
+  const [url, setUrl] = useState('');
+  const [val, setVal] = useState('');
+  const [reveal, setReveal] = useState<any>(null);
+  const [err, setErr] = useState('');
+  const { data: acc, reload: reloadAcc } = useLoad<any>(() => call(`/labelling/accuracy?import_id=${id}`), [id]);
+  const next = useCallback(async () => {
+    setErr(''); setReveal(null); setVal('');
+    try {
+      const r = await call(`/labelling/next?import_id=${id}`); setN(r);
+      if (r.field) setUrl(await docUrl(r.field.document_id) + `#page=${r.field.page}`);
+    } catch (e: any) { setErr(e.message); }
+  }, [id]);
+  useEffect(() => { next(); }, [next]);
+  async function save() {
+    try {
+      await post('/labels', { target_type: 'field', target_ref: n.field.id, value: { value: val } });
+      setReveal(await call(`/labelling/reveal/${n.field.id}`)); reloadAcc();
+    } catch (e: any) { setErr(e.message); }
+  }
+  const f = n?.field;
+  return (
+    <div>
+      <p className="mb-3 text-[13px] text-ink-3">Read the value off the page yourself. The engine's reading is hidden until you save, so it can't steer you. These labels measure reading accuracy; engines never see them.</p>
+      <Err msg={err} />
+      {n && !f && <div className="card p-4 text-ink-3">Nothing left to label in this import ({n.done} done).</div>}
+      {f && <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 340px', gap: 16 }}>
+        <div className="card overflow-hidden">
+          {f.mime === 'application/pdf' || !f.mime?.startsWith('image/')
+            ? <iframe title="page" src={url} style={{ width: '100%', height: 720, border: 0 }} />
+            : <img alt="page" src={url} style={{ width: '100%' }} />}
+          <details className="border-t px-3 py-2 text-[12px]"><summary className="cursor-pointer text-ink-3">Page text</summary><pre className="whitespace-pre-wrap">{f.page_text}</pre></details>
+        </div>
+        <div className="card h-fit p-4">
+          <div className="label">{f.doc_type} · page {f.page} · {f.filename}</div>
+          <div className="mb-2 text-[18px] font-medium">{f.name.replace(/_/g, ' ')}</div>
+          <input className="input mb-2 w-full" autoFocus value={val} disabled={!!reveal} onChange={(e) => setVal(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && val && !reveal && save()} placeholder="As printed on the page" />
+          {!reveal ? <button className="btn btn-primary w-full" disabled={!val} onClick={save}>Save</button> : <>
+            <div className={`mb-2 rounded px-3 py-2 text-[13px] ${reveal.agree ? 'bg-good-soft text-good' : 'bg-red-50 text-red-700'}`}>
+              {reveal.agree ? 'Engine agrees' : <>Engine read: <b>{reveal.engine ?? '—'}</b></>}</div>
+            <button className="btn btn-primary w-full" onClick={next}>Next</button></>}
+          <div className="mt-2 text-[12px] text-ink-3">{n.done + (reveal ? 1 : 0)} labelled</div>
+        </div>
+      </div>}
+      {acc && Object.keys(acc).length > 0 && <div className="card mt-4 p-4"><div className="mb-2 font-medium">Reading accuracy (from your labels)</div>
+        <table className="text-[13px]"><tbody>{Object.entries(acc).map(([k, v]: any) => (
+          <tr key={k}><td className="pr-4">{k.replace(/_/g, ' ')}</td><td className="pr-4">{pct(v.accuracy)}{ci(v.ci)}</td><td className="text-ink-3">{v.agree}/{v.labelled}</td></tr>))}</tbody></table></div>}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ AI cost
+function Cost({ back }: { back: () => void }) {
+  const { data, err } = useLoad<any>(() => call('/gateway/calls?limit=100'), []);
+  return (
+    <div>
+      <button className="btn-ghost mb-2 text-[13px]" onClick={back}>← Imports</button>
+      <h1 className="mb-3 font-serif text-[26px]">AI usage and cost</h1><Err msg={err} />
+      {data && <>
+        <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
+          <Tile label="Cost, all time" value={rs(data.total_inr)} />
+          <Tile label="Calls" value={data.by_purpose.reduce((a: number, r: any) => a + r.calls, 0)} />
+          <Tile label="Cache hits" value={data.by_purpose.reduce((a: number, r: any) => a + r.cache_hits, 0)} />
+          <Tile label="Failed / refused" value={data.by_purpose.reduce((a: number, r: any) => a + r.failed, 0)} />
+        </div>
+        <div className="card mb-4 overflow-x-auto"><table className="w-full text-[13px]"><thead className="text-left text-ink-3"><tr>
+          {['Engine', 'Purpose', 'Calls', 'Replay', 'Failed', 'Tokens in / out', 'Avg ms', 'Cost'].map((h) => <th key={h} className="px-3 py-2 font-medium">{h}</th>)}</tr></thead>
+          <tbody className="divide-y">{data.by_purpose.map((r: any) => (
+            <tr key={r.purpose}><td className="px-3 py-2">{r.engine}</td><td className="px-3">{r.purpose}</td><td className="px-3">{r.calls}</td><td className="px-3">{r.replay_calls}</td>
+              <td className="px-3">{r.failed}</td><td className="num px-3">{r.input_tokens.toLocaleString('en-IN')} / {r.output_tokens.toLocaleString('en-IN')}</td>
+              <td className="px-3">{r.avg_ms}</td><td className="num px-3">{rs(r.cost_inr)}</td></tr>))}</tbody></table></div>
+        <div className="card p-4 text-[13px]"><div className="mb-2 font-medium">Last 30 days</div>
+          {data.by_day.map((d: any) => <div key={d.day} className="flex gap-4"><span className="w-24">{day(d.day)}</span><span className="w-16">{d.calls}</span><span className="num">{rs(d.cost_inr)}</span></div>)}
+          {!data.by_day.length && <span className="text-ink-3">No calls yet.</span>}</div>
+      </>}
     </div>
   );
 }
@@ -320,7 +412,7 @@ function Console() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [me, setMe] = useState<any>(null);
   const [err, setErr] = useState('');
-  const [view, setView] = useState<{ imp?: string; tab: string }>({ tab: 'claims' });
+  const [view, setView] = useState<{ imp?: string; tab: string; cost?: boolean }>({ tab: 'claims' });
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setSession(data.session));
     const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => setSession(s));
@@ -353,11 +445,13 @@ function Console() {
             onChange={(e) => { HOSPITAL = e.target.value; localStorage.setItem('ax.console.hospital', HOSPITAL); setView({ tab: 'claims' }); loadMe(); }}>
             {me.grants.map((g: any) => <option key={g.id} value={g.id} className="text-black">{g.name}</option>)}</select>
         ) : <span className="text-[13px] opacity-80">{me.hospital?.name}</span>}
+        <button className="text-[13px] opacity-80 hover:opacity-100" onClick={() => setView({ tab: 'claims' })}>Imports</button>
+        <button className="text-[13px] opacity-80 hover:opacity-100" onClick={() => setView({ tab: 'claims', cost: true })}>AI cost</button>
         <span className="flex-1" /><span className="text-[13px] opacity-80">{me.name} · {me.staff_role || me.role}</span>
         <button className="text-[13px] underline opacity-80" onClick={() => supabase.auth.signOut()}>Sign out</button>
       </header>
       <main className="mx-auto max-w-6xl px-5 py-6">
-        {view.imp ? <ImportView id={view.imp} back={() => setView({ tab: 'claims' })} tab={view.tab} setTab={(t) => setView({ ...view, tab: t })} />
+        {view.cost ? <Cost back={() => setView({ tab: 'claims' })} /> : view.imp ? <ImportView id={view.imp} back={() => setView({ tab: 'claims' })} tab={view.tab} setTab={(t) => setView({ ...view, tab: t })} />
           : <Imports open={(id) => setView({ imp: id, tab: 'claims' })} />}
       </main>
     </div>

@@ -1,0 +1,121 @@
+# Scrubber rules, global layer. Applies to every claim unless a later layer (payer kind, product, payer, hospital)
+# overrides a rule by id or switches it off with `enabled: false`.
+#
+# Each rule: id, family (coverage | waiting | consistency | arithmetic | document | clinical | billing | deadline | coding),
+# level (red blocks filing until fixed or cleared; amber warns), when (expression), title, source, fix, and fixtures:
+# example contexts on which the rule must fire (fail) and must not fire (pass). CI runs every fixture.
+#
+# Expressions read: case.{doa,dod,los,procedure,icd10,diagnosis,room_category}, policy.{sum_insured,balance,valid_from,
+# valid_to,inception,copay_pct,product}, bill.{lines_total,printed_total,room_days,lines,discharge_date,admissible},
+# docs (list of document types), fields (first value per field name), today.
+# Functions: days(a, b) = b - a in days; has(text, word, ...); startswith(text, prefix, ...); known(x); abs; min; max; len.
+# A rule whose inputs are unknown for a claim does not fire.
+version: 2026.11.2
+
+rules:
+  - id: coverage.policy_active
+    family: coverage
+    level: red
+    when: days(policy.valid_from, case.doa) < 0 or days(case.doa, policy.valid_to) < 0
+    title: "Admission on {case.doa} is outside the policy period ({policy.valid_from} to {policy.valid_to})"
+    source: Policy schedule; IRDAI Master Circular 2024 (claims only within the policy period)
+    fix: Check the renewal or the e-card; attach the current policy schedule
+    fixtures:
+      fail: [{case: {doa: 2026-06-10}, policy: {valid_from: 2025-06-11, valid_to: 2026-06-09}}]
+      pass: [{case: {doa: 2026-06-10}, policy: {valid_from: 2026-01-01, valid_to: 2026-12-31}}, {case: {doa: 2026-06-10}, policy: {}}]
+
+  - id: coverage.balance
+    family: coverage
+    level: amber
+    when: bill.lines_total > policy.balance
+    title: "Bill of Rs {bill.lines_total} is above the balance sum insured of Rs {policy.balance}"
+    detail: The payer will not pay above the balance; the family pays the rest unless there is a top-up.
+    source: Policy schedule (sum insured and balance available)
+    fix: Tell the family now; check for a top-up or super top-up policy
+    fixtures:
+      fail: [{bill: {lines_total: 320000}, policy: {balance: 300000}}]
+      pass: [{bill: {lines_total: 120000}, policy: {balance: 300000}}, {bill: {}, policy: {balance: 300000}}]
+
+  - id: waiting.initial_30_days
+    family: waiting
+    level: amber
+    when: days(policy.inception, case.doa) < 30 and not has(case.diagnosis, "accident", "injury", "fracture", "trauma", "rta")
+    title: "Admitted {days(policy.inception, case.doa)} days after the policy began (30-day initial waiting period)"
+    source: IRDAI Master Circular on Health Insurance Products 2024, initial waiting period (accidents excepted)
+    fix: Confirm continuity (porting / renewal dates) or that this is an accident
+    fixtures:
+      fail: [{case: {doa: 2026-06-10, diagnosis: Acute appendicitis}, policy: {inception: 2026-05-25}}]
+      pass: [{case: {doa: 2026-06-10, diagnosis: Fracture femur after fall}, policy: {inception: 2026-05-25}},
+             {case: {doa: 2026-06-10, diagnosis: Acute appendicitis}, policy: {inception: 2024-01-01}},
+             {case: {doa: 2026-06-10, diagnosis: Acute appendicitis}, policy: {}}]
+
+  - id: waiting.specific_illness
+    family: waiting
+    level: amber
+    when: case.procedure in ["lapchole", "cataract", "hernia", "hysterectomy", "tkr", "thr", "turp"] and days(policy.inception, case.doa) < 730
+    title: "{case.procedure} within two years of the policy starting: usually a specific waiting period"
+    detail: Most retail policies list these with a 24-month waiting period; check this policy's wording.
+    source: IRDAI Master Circular on Health Insurance Products 2024 (specific waiting periods up to 36 months); policy wording
+    fix: Check the policy's list of specific waiting periods and attach proof of continuity if ported
+    fixtures:
+      fail: [{case: {doa: 2026-06-10, procedure: cataract}, policy: {inception: 2025-01-01}}]
+      pass: [{case: {doa: 2026-06-10, procedure: cataract}, policy: {inception: 2023-01-01}},
+             {case: {doa: 2026-06-10, procedure: appendix}, policy: {inception: 2026-01-01}}]
+
+  - id: consistency.dates
+    family: consistency
+    level: red
+    when: days(case.doa, case.dod) < 0
+    title: Discharge date is before the admission date
+    source: Payer date checks
+    fix: Correct the dates on the case or the documents
+    fixtures:
+      fail: [{case: {doa: 2026-06-10, dod: 2026-06-08}}]
+      pass: [{case: {doa: 2026-06-10, dod: 2026-06-12}}, {case: {doa: 2026-06-10}}]
+
+  - id: consistency.room_days
+    family: consistency
+    level: amber
+    when: abs(bill.room_days - case.los) > 1
+    title: "Bill charges {bill.room_days} room days for a stay of {case.los} days"
+    source: Payer bill audit (room days must match the stay)
+    fix: Correct the room days on the bill, or explain (e.g. day-care plus overnight)
+    fixtures:
+      fail: [{bill: {room_days: 6}, case: {los: 3}}]
+      pass: [{bill: {room_days: 3}, case: {los: 3}}, {bill: {room_days: 4}, case: {los: 3}}, {case: {los: 3}, bill: {}}]
+
+  - id: consistency.bill_discharge_date
+    family: consistency
+    level: amber
+    when: days(bill.discharge_date, case.dod) != 0
+    title: "The bill's discharge date ({bill.discharge_date}) differs from the case ({case.dod})"
+    source: Payer date checks
+    fix: Correct whichever is wrong
+    fixtures:
+      fail: [{bill: {discharge_date: 2026-06-11}, case: {dod: 2026-06-12}}]
+      pass: [{bill: {discharge_date: 2026-06-12}, case: {dod: 2026-06-12}}, {case: {dod: 2026-06-12}, bill: {}}]
+
+  - id: coding.icd_matches_procedure
+    family: coding
+    level: amber
+    when: >-
+      (case.procedure == "lapchole" and not startswith(case.icd10, "K80", "K81", "K82")) or
+      (case.procedure == "appendix" and not startswith(case.icd10, "K35", "K36", "K37")) or
+      (case.procedure == "cataract" and not startswith(case.icd10, "H25", "H26", "H28"))
+    title: "ICD-10 {case.icd10} does not fit the procedure ({case.procedure})"
+    source: ICD-10 (WHO 2019) chapters for the procedure's usual indications
+    fix: Check the diagnosis code with the treating doctor
+    fixtures:
+      fail: [{case: {procedure: lapchole, icd10: K35.8}}]
+      pass: [{case: {procedure: lapchole, icd10: K80.2}}, {case: {procedure: lapchole}}, {case: {procedure: other, icd10: Z00}}]
+
+  - id: arithmetic.bill_total
+    family: arithmetic
+    level: amber            # amber, not red: before discharge the lines are often the desk's estimate, not the final bill
+    when: abs(bill.lines_total - bill.printed_total) > 1
+    title: "Bill lines add up to Rs {bill.lines_total}, the printed total is Rs {bill.printed_total}"
+    source: Payer bill audit (itemised lines must equal the total claimed)
+    fix: Re-issue the bill or correct the lines
+    fixtures:
+      fail: [{bill: {lines_total: 81300, printed_total: 83300}}]
+      pass: [{bill: {lines_total: 81300, printed_total: 81300}}, {bill: {lines_total: 81300}}]

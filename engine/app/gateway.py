@@ -504,11 +504,17 @@ def calls(limit: int = 50, user: User = Depends(current_user)):
                                   count(*) filter (where status <> 'ok') as failed,
                                   coalesce(sum(input_tokens),0) as input_tokens,
                                   coalesce(sum(output_tokens),0) as output_tokens,
-                                  coalesce(avg(latency_ms),0)::int as avg_ms
+                                  coalesce(avg(latency_ms),0)::int as avg_ms,
+                                  coalesce(sum(cost_inr),0) as cost_inr, count(*) filter (where cache_hit) as cache_hits,
+                                  count(*) filter (where run_mode='replay') as replay_calls
                                   from model_calls where hospital_id=%s group by purpose, engine order by engine""",
                                (user.hospital_id,)).fetchall()
+        by_day = c.execute("""select (created_at at time zone 'Asia/Kolkata')::date as day, count(*) as calls,
+                              coalesce(sum(cost_inr),0) as cost_inr from model_calls where hospital_id=%s
+                              and created_at > now() - interval '30 days' group by 1 order by 1""", (user.hospital_id,)).fetchall()
         latest = c.execute("""select id, case_id, purpose, engine, provider, model, status, error, masked_items,
                               input_tokens, output_tokens, latency_ms, created_at from model_calls
                               where hospital_id=%s order by id desc limit %s""",
                            (user.hospital_id, min(limit, 500))).fetchall()
-    return {"by_purpose": by_purpose, "latest": latest}
+    return {"by_purpose": by_purpose, "latest": latest, "by_day": by_day,
+            "total_inr": sum(float(r["cost_inr"]) for r in by_purpose)}

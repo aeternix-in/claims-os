@@ -37,6 +37,7 @@ def hospital_from(settings: dict) -> adj.Hospital:
 def _context(c, case_id: str, hospital_id: str):
     row = c.execute("""
         select cs.*, p.sum_insured, p.balance_available, p.copay_pct, p.sub_limit, p.room_rule,
+               p.valid_from, p.valid_to, p.inception_date, p.product_code,
                py.rules as payer_rules, h.settings as hospital_settings
         from cases cs
         left join policies p on p.id = cs.policy_id

@@ -1,0 +1,7 @@
+# Layer for government schemes (PM-JAY and state schemes). Override or switch off global rules by id; add insurer-only rules.
+version: 2026.11.2
+rules:
+  - {id: waiting.initial_30_days, enabled: false}
+  - {id: waiting.specific_illness, enabled: false}
+  - {id: coverage.balance, enabled: false}
+# Schemes cover from day one and pay by package: waiting periods and room-rent rules don't apply.

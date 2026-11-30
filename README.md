@@ -389,6 +389,30 @@ filing produces (`submit_preauth`, `request_final_auth`, `submit_claim`) is lock
 
 ---
 
+## Rules as data: editing without code changes
+
+Everything a medical team, a payer or a hospital may want changed lives as data, and takes effect on the next check
+(files are re-read when they change; a file that doesn't parse keeps the last good version and logs an error):
+
+- `engine/rules/clinical.yaml`: clinical evidence per procedure, expected stay. Owned by the medical team.
+- `engine/rules/packs/*.yaml`: required documents per stage and payer kind, filing deadlines.
+- `engine/rules/scrubber/`: Scrubber rules in layers: `global.yaml` → `insurer.yaml` / `tpa.yaml` / `scheme.yaml` →
+  `products/<IRDAI product code>.yaml`. Each rule has an expression, a source and fixtures (examples where it must and
+  must not fire); `tests/test_rules_engine.py` runs every fixture. Families: coverage, waiting, consistency, arithmetic
+  (plus the document, clinical and billing checks in code).
+- Per payer (a TPA's or insurer's MoU), in the database: `PUT /payers/{id}/scrubber-rules` (override or switch off a
+  rule by id, or add one; new expressions must come with fixtures that pass) and `PUT /payers/{id}/clocks`
+  (`preauth_minutes`, `final_minutes`, `claim_file_days`; unset = IRDAI 60 / 180 minutes and the pack's window).
+- Per hospital: `PUT /hospital/scrubber-rules`. `GET /rules/effective?payer_id=` shows what is in force and from which layer.
+
+## Packets and FHIR
+
+`POST /cases/{id}/packets?stage=claim` builds the packet: an index page, the documents in the payer pack's order
+(the payer's own letters left out), and `manifest.json` with every file's sha256; the manifest's hash is stored.
+`GET /packets/{id}/verify` re-hashes the stored ZIP. `POST /cases/{id}/fhir` exports the ABDM FHIR ClaimBundle for
+the current claim version (stored once per version, with a structural check against IG 6.5.0 and its errors).
+Pages carry a readability score (`document_pages.quality`); pages under 0.5 raise an amber "rescan" flag.
+
 ## Replay: a hospital's past claims (Phase A)
 
 Replay runs a hospital's historical claims through the engines as if live, to measure what the Scrubber would have
@@ -444,7 +468,8 @@ reads them (a test enforces it).
 **The internal console** is at `/console/` (staff only; sign in with an Aeternix staff account). Imports: upload a
 bundle, watch the jobs, map an unknown register. Per import: the claims table; the review queue (confirm or fix
 document links, settle letter/register conflicts, match bank credits the matcher refused, code deductions it
-couldn't); Replay runs (start, development numbers, freeze, report PDF). Reviewer decisions are kept when outcomes
+couldn't); Replay runs (start, development numbers, freeze, report PDF); blind labelling (the page beside the field, the engine's reading
+hidden until the label is saved, accuracy per field); AI usage and cost. Reviewer decisions are kept when outcomes
 are rebuilt. Review actions: `GET /imports/<id>/review`, `POST /imports/<id>/documents/<doc>/link`,
 `POST /imports/<id>/cases/<case>/resolve`, `POST /imports/<id>/credits/<txn>/match`.
 

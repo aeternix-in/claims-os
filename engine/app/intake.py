@@ -114,6 +114,27 @@ class ReadResult:
     scores: dict[str, int] = field(default_factory=dict)
     page_types: list[str] = field(default_factory=list)
     fields: list[Field] = field(default_factory=list)
+    quality: list[tuple[float, list[str]]] = field(default_factory=list)
+
+
+def page_quality(text: str, method: str) -> tuple[float, list[str]]:
+    """0..1: how much of the page could be read. Low scores ask for a better scan before the payer sees it.
+    Text layers score on length; OCR on how much of the output is real words rather than noise."""
+    t = (text or "").strip()
+    notes: list[str] = []
+    if len(t) < 40:
+        return 0.0, ["no readable text: blank page, photo or a very poor scan"]
+    tokens = re.findall(r"\S+", t)
+    wordlike = [x for x in tokens if re.fullmatch(r"[A-Za-z][A-Za-z.,:;'()/-]{1,}|[\d.,:/%-]+|Rs\.?|₹[\d,.]+", x)]
+    ratio = len(wordlike) / max(1, len(tokens))
+    score = min(1.0, len(t) / 300) * 0.4 + ratio * 0.6
+    if ratio < 0.6:
+        notes.append(f"only {ratio:.0%} of the text reads as words")
+    if len(t) < 300:
+        notes.append("very little text on the page")
+    if method.startswith("ocr"):
+        score *= 0.95                                   # an OCR read is never as sure as a text layer
+    return round(min(1.0, score), 3), notes
 
 
 def sha256(data: bytes) -> str:
@@ -162,4 +183,4 @@ def read_document(data: bytes, mime: str, ocr: bool = True) -> ReadResult:
     # Aadhaar never stored as text: mask to the last 4 digits before anything else sees the pages
     from .privacy import mask_aadhaar
     pages = [mask_aadhaar(p, id_proof=(pt == "id_proof" or doc_type == "id_proof"))[0] for p, pt in zip(pages, page_types)]
-    return ReadResult(pages, method, doc_type, scores, page_types, extract_fields(pages))
+    return ReadResult(pages, method, doc_type, scores, page_types, extract_fields(pages), [page_quality(p, method) for p in pages])

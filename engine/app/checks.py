@@ -58,6 +58,22 @@ def run(c, case_id: str, user: User, stage: str, trigger: str = "manual", as_of=
                                   (payer or {}).get("rules") or {}, patient["full_name"],
                                   today=as_of.date() if as_of is not None else None,
                                   checklist=row.get("ui_checklist"))
+    from . import rules_engine
+    hs = row.get("hospital_settings") or {}
+    layer = rules_engine.layers((payer or {}).get("kind") or "insurer", row.get("product_code"),
+                                ((payer or {}).get("rules") or {}).get("scrubber_rules"), hs.get("scrubber_rules"))
+    have = {r["rule_id"] for r in results}
+    ctx = rules_engine.context(row, lines, fields, docs, audit, as_of)
+    results += [r for r in rules_engine.run(layer, ctx) if r["rule_id"] not in have]
+    poor = c.execute("""select d.filename, p.page, p.quality from document_pages p join documents d on d.id=p.document_id
+                        where d.id = any(%s) and p.quality is not null and p.quality < 0.5 order by d.filename, p.page""",
+                     ([d["id"] for d in docs],)).fetchall()
+    if poor:
+        results.append({"rule_id": "doc.page_quality", "level": "amber", "family": "document",
+                        "title": f"{len(poor)} page(s) hard to read",
+                        "detail": "; ".join(f"{p['filename']} p{p['page']}" for p in poor[:6]),
+                        "source": "Payers query unreadable pages; a clear rescan avoids it", "fix": "Rescan these pages and replace the document",
+                        "clinical": False, "evidence": []})
     if as_of is None:
         defence = c.execute("select * from clinical_defence_runs where case_id=%s order by id desc limit 1", (case_id,)).fetchone()
         now = c.execute("select hash from claim_versions where case_id=%s order by version desc limit 1", (case_id,)).fetchone()
