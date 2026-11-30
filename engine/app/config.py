@@ -18,9 +18,9 @@ class Settings(BaseSettings):
     # AI Studio is for demo data only; before real patients move to Vertex AI in an Indian region.
     model_provider: str = "fake"
     gemini_api_key: str | None = None
-    model_small: str = "gemini-2.5-flash-lite"      # check current model names in AI Studio; override by env
-    model_mid: str = "gemini-2.5-flash"
-    model_large: str = "gemini-2.5-pro"
+    model_small: str = "gemini-3.5-flash-lite"      # AI Studio retired 2.5 for new accounts (Nov 2026); override by env
+    model_mid: str = "gemini-3.5-flash"
+    model_large: str = "gemini-3.1-pro-preview"
     model_embed: str = "gemini-embedding-001"
     gateway_log_strict: bool = False                # true = a failed model_calls insert raises
 

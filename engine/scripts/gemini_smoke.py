@@ -3,7 +3,10 @@ Usage, from engine/ with GEMINI_API_KEY in .env or the environment:
     MODEL_PROVIDER=gemini python scripts/gemini_smoke.py
 Prints one line per tier: model, tokens, latency, and the parsed answer. Nothing is written to the database."""
 import os, sys
-sys.path.insert(0, ".")
+from pathlib import Path
+ENGINE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ENGINE))
+os.chdir(ENGINE)                     # so engine/.env is found from any folder
 os.environ.setdefault("SUPABASE_URL", "http://x")
 os.environ.setdefault("DATABASE_URL", "postgresql://nobody@127.0.0.1:1/none")
 os.environ["MODEL_PROVIDER"] = "gemini"
@@ -29,7 +32,11 @@ checks = [
 ok = True
 for tier, fn in checks:
     try:
-        print(f"{tier:6} {gw.model_for(tier):28} OK  {fn()}")
+        out = fn()
+        print(f"{tier:6} {gw.model_for(tier):28} OK  {out}")
+        if tier == "mid" and isinstance(out, dict) and out.get("utr") != "636201379845":
+            ok = False
+            print("       ^ UTR not read back exactly (masking or reading problem)")
     except Exception as e:
         ok = False
         print(f"{tier:6} {gw.model_for(tier):28} FAIL {e}")

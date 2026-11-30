@@ -60,8 +60,40 @@ class GatewayError(Exception):
 
 
 # ---------------------------------------------------------------- masking
+# Verhoeff tables: every Aadhaar number ends in a Verhoeff check digit, so a random 12-digit number
+# (a UTR, an RRN, a claim reference) passes only 1 time in 10.
+_VD = [[0,1,2,3,4,5,6,7,8,9],[1,2,3,4,0,6,7,8,9,5],[2,3,4,0,1,7,8,9,5,6],[3,4,0,1,2,8,9,5,6,7],[4,0,1,2,3,9,5,6,7,8],
+       [5,9,8,7,6,0,4,3,2,1],[6,5,9,8,7,1,0,4,3,2],[7,6,5,9,8,2,1,0,4,3],[8,7,6,5,9,3,2,1,0,4],[9,8,7,6,5,4,3,2,1,0]]
+_VP = [[0,1,2,3,4,5,6,7,8,9],[1,5,7,6,2,8,3,0,9,4],[5,8,0,3,7,9,6,1,4,2],[8,9,1,6,0,4,3,5,2,7],[9,4,5,3,1,2,6,8,7,0],
+       [4,2,8,6,5,7,3,9,0,1],[2,7,9,3,8,0,6,4,1,5],[7,0,4,6,9,1,3,2,5,8]]
+
+
+def verhoeff_ok(num: str) -> bool:
+    c = 0
+    for i, d in enumerate(reversed(num)):
+        c = _VD[c][_VP[i % 8][int(d)]]
+    return c == 0
+
+
+_AADHAAR = re.compile(r"(?<![\w-])([2-9]\d{3})\s?(\d{4})\s?(\d{4})(?![\w-])")
+# words that mark a 12-digit number as a payment or claim reference, never an Aadhaar
+_REF_WORDS = re.compile(r"(utr|rrn|ref(erence)?|txn|transaction|neft|imps|rtgs|cheque|chq|claim|ccn|al|bill)\W{0,4}(no|num(ber)?|id)?\.?\W{0,6}$", re.I)
+
+
+def _mask_aadhaar(text: str) -> tuple[str, int]:
+    n = 0
+
+    def sub(m):
+        nonlocal n
+        digits = "".join(m.groups())
+        if _REF_WORDS.search(text[max(0, m.start() - 24):m.start()]) or not verhoeff_ok(digits):
+            return m.group(0)
+        n += 1
+        return "[AADHAAR]"
+    return _AADHAAR.sub(sub, text), n
+
+
 _MASKS = [
-    ("AADHAAR", re.compile(r"\b\d{4}\s?\d{4}\s?\d{4}\b")),
     ("PHONE", re.compile(r"(?<!\d)(?:\+91[\s-]?)?[6-9]\d{9}(?!\d)")),
     ("EMAIL", re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")),
     ("PAN", re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b")),
@@ -70,7 +102,7 @@ _MASKS = [
 
 def mask(text: str) -> tuple[str, int]:
     """Replace identifiers a model task doesn't need with placeholders. Returns (text, count)."""
-    n = 0
+    text, n = _mask_aadhaar(text)
     for label, rx in _MASKS:
         text, k = rx.subn(f"[{label}]", text)
         n += k

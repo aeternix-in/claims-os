@@ -35,10 +35,22 @@ def test_unknown_purpose_is_refused_and_logged(no_db):
 
 
 def test_masking_identifiers():
-    text, n = gw.mask("Call 9876543210 or +91 9123456780, Aadhaar 1234 5678 9012, a@b.in, PAN ABCDE1234F")
+    text, n = gw.mask("Call 9876543210 or +91 9123456780, Aadhaar 4991 8802 3710, a@b.in, PAN ABCDE1234F")
     assert n == 5
-    assert "9876543210" not in text and "1234 5678 9012" not in text and "ABCDE1234F" not in text
+    assert "9876543210" not in text and "4991 8802 3710" not in text and "ABCDE1234F" not in text
     assert "[PHONE]" in text and "[AADHAAR]" in text and "[EMAIL]" in text and "[PAN]" in text
+
+
+def test_payment_references_are_not_taken_for_aadhaar():
+    # 636201379845 happens to pass the Aadhaar checksum; the word before it says it is a UTR
+    for t in ["Settled. UTR 636201379845.", "NEFT ref no: 499188023710", "Claim No. 499188023710",
+              "IMPS/RRN 499188023710"]:
+        assert gw.mask(t) == (t, 0), t
+    # fails the checksum, or starts with 0/1: not an Aadhaar
+    assert gw.mask("number 499188023711")[1] == 0
+    assert gw.mask("number 199188023710")[1] == 0
+    # a real-looking Aadhaar with no reference word is masked, spaced or not
+    assert gw.mask("ID 499188023710")[1] == 1
 
 
 def test_masking_leaves_amounts_and_dates():
