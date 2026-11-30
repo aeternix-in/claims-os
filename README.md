@@ -411,7 +411,9 @@ Everything a medical team, a payer or a hospital may want changed lives as data,
 (the payer's own letters left out), and `manifest.json` with every file's sha256; the manifest's hash is stored.
 `GET /packets/{id}/verify` re-hashes the stored ZIP. `POST /cases/{id}/fhir` exports the ABDM FHIR ClaimBundle for
 the current claim version (stored once per version, with a structural check against IG 6.5.0 and its errors).
-Pages carry a readability score (`document_pages.quality`); pages under 0.5 raise an amber "rescan" flag.
+Every field keeps where it was read: word boxes per page (`document_pages.words`, Aadhaar masked; ID cards keep no
+numbers) and a box per field (`extracted_fields.bbox`, 0..1 of the page). `GET /documents/{id}/pages/{n}.png` renders a
+page; `GET /documents/{id}/fields` lists fields with boxes. Pages carry a readability score (`document_pages.quality`); pages under 0.5 raise an amber "rescan" flag.
 
 ## Replay: a hospital's past claims (Phase A)
 

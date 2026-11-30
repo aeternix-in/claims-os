@@ -389,13 +389,14 @@ def ingest(c, job):
                                values (%s,null,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'import',%s,%s,%s) returning id""",
                             (hid, f["sha256"], path, f["path"].split("/")[-1], mime, res.doc_type, len(res.pages), res.method,
                              Jsonb(res.page_types), Jsonb(res.scores), len(data), imp["id"], f["path"], eff, src)).fetchone()
-            for i, (text, pt, q) in enumerate(zip(res.pages, res.page_types, res.quality), start=1):
-                c.execute("insert into document_pages (document_id, hospital_id, page, text, page_type, quality, quality_notes) values (%s,%s,%s,%s,%s,%s,%s)",
-                          (doc["id"], hid, i, text, pt, q[0], Jsonb(q[1])))
+            for i, (text, pt, q, wd) in enumerate(zip(res.pages, res.page_types, res.quality, res.words), start=1):
+                c.execute("insert into document_pages (document_id, hospital_id, page, text, page_type, quality, quality_notes, words) values (%s,%s,%s,%s,%s,%s,%s,%s)",
+                          (doc["id"], hid, i, text, pt, q[0], Jsonb(q[1]), Jsonb(wd)))
             for fl in res.fields:
                 c.execute("""insert into extracted_fields (hospital_id, case_id, document_id, name, value, original_value, page,
-                             start_pos, end_pos, snippet, method, needs_review, reader) values (%s,null,%s,%s,%s,%s,%s,%s,%s,%s,%s,false,'rules')""",
-                          (hid, doc["id"], fl.name, fl.value, fl.value, fl.page, fl.start, fl.end, fl.snippet, fl.method))
+                             start_pos, end_pos, snippet, method, needs_review, reader, bbox) values (%s,null,%s,%s,%s,%s,%s,%s,%s,%s,%s,false,'rules',%s)""",
+                          (hid, doc["id"], fl.name, fl.value, fl.value, fl.page, fl.start, fl.end, fl.snippet, fl.method,
+                           Jsonb(fl.bbox) if fl.bbox else None))
             c.execute("update import_files set status='ingested', document_id=%s, mime=%s where id=%s", (doc["id"], mime, f["id"]))
             done += 1
         except Exception as e:                     # noqa: BLE001 - one bad file never stops the import
@@ -1276,11 +1277,11 @@ def label_reveal(field_id: str, user: User = Depends(current_user)):
         lab = c.execute("select value from labels where labeller_id=%s and target_type='field' and target_ref=%s", (uid, field_id)).fetchone()
         if not lab:
             raise HTTPException(409, "Save your reading first")
-        f = c.execute("""select f.name, f.value from extracted_fields f join documents d on d.id=f.document_id
+        f = c.execute("""select f.name, f.value, f.bbox from extracted_fields f join documents d on d.id=f.document_id
                          where f.id=%s and d.hospital_id=%s""", (field_id, user.hospital_id)).fetchone()
     if not f:
         raise HTTPException(404, "Field not found")
-    return {"engine": f["value"], "yours": lab["value"].get("value"), "agree": _same(f["name"], f["value"], lab["value"].get("value"))}
+    return {"engine": f["value"], "bbox": f["bbox"], "yours": lab["value"].get("value"), "agree": _same(f["name"], f["value"], lab["value"].get("value"))}
 
 
 def _same(name: str, a: str | None, b: str | None) -> bool:

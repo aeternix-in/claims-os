@@ -273,7 +273,12 @@ function Labelling({ id }: { id: string }) {
   async function save() {
     try {
       await post('/labels', { target_type: 'field', target_ref: n.field.id, value: { value: val } });
-      setReveal(await call(`/labelling/reveal/${n.field.id}`)); reloadAcc();
+      const r = await call(`/labelling/reveal/${n.field.id}`);
+      if (r.bbox) {
+        const res: Response = await call(`/documents/${n.field.document_id}/pages/${n.field.page}.png`, {}, true);
+        r.png = URL.createObjectURL(await res.blob());
+      }
+      setReveal(r); reloadAcc();
     } catch (e: any) { setErr(e.message); }
   }
   const f = n?.field;
@@ -284,7 +289,14 @@ function Labelling({ id }: { id: string }) {
       {n && !f && <div className="card p-4 text-ink-3">Nothing left to label in this import ({n.done} done).</div>}
       {f && <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 340px', gap: 16 }}>
         <div className="card overflow-hidden">
-          {f.mime === 'application/pdf' || !f.mime?.startsWith('image/')
+          {reveal?.png ? (
+            <div style={{ position: 'relative' }}>
+              <img alt="page" src={reveal.png} style={{ width: '100%', display: 'block' }} />
+              <div title="Where the engine read it" style={{ position: 'absolute', left: `${reveal.bbox[0] * 100}%`, top: `${reveal.bbox[1] * 100}%`,
+                width: `${(reveal.bbox[2] - reveal.bbox[0]) * 100}%`, height: `${(reveal.bbox[3] - reveal.bbox[1]) * 100}%`,
+                outline: '2px solid #d97706', background: 'rgba(217,119,6,.15)', borderRadius: 2 }} />
+            </div>
+          ) : f.mime === 'application/pdf' || !f.mime?.startsWith('image/')
             ? <iframe title="page" src={url} style={{ width: '100%', height: 720, border: 0 }} />
             : <img alt="page" src={url} style={{ width: '100%' }} />}
           <details className="border-t px-3 py-2 text-[12px]"><summary className="cursor-pointer text-ink-3">Page text</summary><pre className="whitespace-pre-wrap">{f.page_text}</pre></details>
@@ -296,7 +308,8 @@ function Labelling({ id }: { id: string }) {
             onKeyDown={(e) => e.key === 'Enter' && val && !reveal && save()} placeholder="As printed on the page" />
           {!reveal ? <button className="btn btn-primary w-full" disabled={!val} onClick={save}>Save</button> : <>
             <div className={`mb-2 rounded px-3 py-2 text-[13px] ${reveal.agree ? 'bg-good-soft text-good' : 'bg-red-50 text-red-700'}`}>
-              {reveal.agree ? 'Engine agrees' : <>Engine read: <b>{reveal.engine ?? '—'}</b></>}</div>
+              {reveal.agree ? 'Engine agrees' : <>Engine read: <b>{reveal.engine ?? '—'}</b></>}
+              {reveal.bbox ? <div className="text-[12px] opacity-80">Marked on the page where it was read.</div> : <div className="text-[12px] opacity-80">No position for this value.</div>}</div>
             <button className="btn btn-primary w-full" onClick={next}>Next</button></>}
           <div className="mt-2 text-[12px] text-ink-3">{n.done + (reveal ? 1 : 0)} labelled</div>
         </div>

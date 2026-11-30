@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from psycopg.types.json import Jsonb
+from . import boxes
 from pydantic import BaseModel
 
 from . import intake, storage
@@ -73,15 +74,17 @@ async def upload(case_id: str, file: UploadFile = File(...), doc_type: str | Non
                         (user.hospital_id, case_id, digest, path, file.filename, mime, final_type, len(result.pages),
                          user.id, result.method, Jsonb(result.page_types), Jsonb(result.scores), bool(doc_type), len(data),
                          ai_status)).fetchone()
-        for i, (text, pt, q) in enumerate(zip(result.pages, result.page_types, result.quality), start=1):
-            c.execute("insert into document_pages (document_id, hospital_id, page, text, page_type, quality, quality_notes) values (%s,%s,%s,%s,%s,%s,%s)",
-                      (doc["id"], user.hospital_id, i, text, pt, q[0], Jsonb(q[1])))
+        for i, (text, pt, q, wd) in enumerate(zip(result.pages, result.page_types, result.quality, result.words), start=1):
+            c.execute("insert into document_pages (document_id, hospital_id, page, text, page_type, quality, quality_notes, words) values (%s,%s,%s,%s,%s,%s,%s,%s)",
+                      (doc["id"], user.hospital_id, i, text, pt, q[0], Jsonb(q[1]), Jsonb(wd)))
         for f in fields:
             c.execute("""insert into extracted_fields (hospital_id, case_id, document_id, name, value, original_value, page,
-                         start_pos, end_pos, snippet, method, confidence, quote, sources, flags, needs_review, reader)
-                         values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                         start_pos, end_pos, snippet, method, confidence, quote, sources, flags, needs_review, reader, bbox)
+                         values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                       (user.hospital_id, case_id, doc["id"], f.name, f.value, f.value, f.page, f.start, f.end, f.snippet,
-                       f.method, f.confidence, f.quote, Jsonb(f.sources), Jsonb(f.flags), f.needs_review, f.method))
+                       f.method, f.confidence, f.quote, Jsonb(f.sources), Jsonb(f.flags), f.needs_review, f.method,
+                       Jsonb(boxes.locate(result.words[f.page - 1], f.value,
+                             result.pages[f.page - 1][max(0, (f.start or 0) - 40):(f.start or 0)] if f.start is not None else None)) if f.page and 0 < f.page <= len(result.words) else None))
         review = sum(f.needs_review for f in fields)
         _event(c, user, case, "document_added", {"document_id": str(doc["id"]), "doc_type": final_type, "sha256": digest,
                                                  "fields": len(fields), "to_verify": review, "ai": ai_status})
@@ -192,3 +195,24 @@ def ingestion_stats(user: User = Depends(current_user)):
         by_type = c.execute("""select d.doc_type, count(*) as n from extracted_fields f join documents d on d.id=f.document_id
                                where f.hospital_id=%s group by 1 order by 2 desc""", (user.hospital_id,)).fetchall()
     return {"threshold": reader.REVIEW_THRESHOLD, **d, **f, "confidence_bands": bands, "fields_by_doc_type": by_type}
+
+
+@router.get("/documents/{doc_id}/pages/{page}.png")
+def page_png(doc_id: str, page: int, user: User = Depends(current_user)):
+    """One page as an image, for drawing field boxes over it."""
+    with tx() as c:
+        d = c.execute("select storage_path, mime, pages from documents where id=%s and hospital_id=%s", (doc_id, user.hospital_id)).fetchone()
+    if not d:
+        raise HTTPException(404, "Document not found")
+    if not 1 <= page <= (d["pages"] or 1):
+        raise HTTPException(404, "No such page")
+    return Response(boxes.render_page(storage.get_bytes(d["storage_path"]), d["mime"], page), media_type="image/png",
+                    headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.get("/documents/{doc_id}/fields")
+def doc_fields(doc_id: str, user: User = Depends(current_user)):
+    """Fields read from a document, each with its page and box."""
+    with tx() as c:
+        return c.execute("""select f.id, f.name, f.value, f.page, f.bbox, f.confirmed from extracted_fields f join documents d on d.id=f.document_id
+                            where d.id=%s and d.hospital_id=%s order by f.page, f.name""", (doc_id, user.hospital_id)).fetchall()

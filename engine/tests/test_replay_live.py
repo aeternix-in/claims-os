@@ -390,7 +390,20 @@ def test_blind_labelling_hides_the_engine_answer(world):
     assert c.post("/labels", headers=rev, json={"target_type": "field", "target_ref": f["id"], "value": {"value": truth}}).status_code == 200
     r = c.get(f"/labelling/reveal/{f['id']}", headers=rev).json()
     assert r["agree"] and r["engine"] == truth
+    png = c.get(f"/documents/{f['document_id']}/pages/{f['page']}.png", headers=rev)
+    assert png.status_code == 200 and png.content[:4] == b"\x89PNG"
     nxt = c.get(f"/labelling/next?import_id={imp}", headers=rev).json()
     assert nxt["field"]["id"] != f["id"] and nxt["done"] == 1
     acc = c.get(f"/labelling/accuracy?import_id={imp}", headers=rev).json()
     assert acc[f["name"]]["labelled"] == 1 and acc[f["name"]]["accuracy"] == 1.0
+
+
+def test_fields_carry_boxes_and_id_cards_keep_no_numbers(world):
+    raw, imp = world["raw"], world["imp"]
+    r = raw.execute("""select count(*) filter (where f.bbox is not null) boxed, count(*) n from extracted_fields f
+                       join documents d on d.id=f.document_id where d.import_id=%s and f.name in ('patient_name','uhid','admission_date')""",
+                    (imp,)).fetchone()
+    assert r["boxed"] == r["n"] > 0
+    w = raw.execute("""select string_agg(x->>0, ' ') t from document_pages p join documents d on d.id=p.document_id,
+                       jsonb_array_elements(p.words) x where d.import_id=%s and d.doc_type='id_proof'""", (imp,)).fetchone()["t"]
+    assert w and not __import__("re").search(r"\d{4}", w)

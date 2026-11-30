@@ -64,6 +64,7 @@ class Field:
     end: int
     snippet: str
     method: str = EXTRACTOR_VERSION
+    bbox: list | None = None          # [x0, y0, x1, y1], 0..1 of the page
 
 
 DATE = r"(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})"
@@ -115,6 +116,7 @@ class ReadResult:
     page_types: list[str] = field(default_factory=list)
     fields: list[Field] = field(default_factory=list)
     quality: list[tuple[float, list[str]]] = field(default_factory=list)
+    words: list[list] = field(default_factory=list)       # per page: [(text, x0, y0, x1, y1)], Aadhaar masked
 
 
 def page_quality(text: str, method: str) -> tuple[float, list[str]]:
@@ -148,11 +150,15 @@ def _ocr_image(img) -> str:
 
 def read_document(data: bytes, mime: str, ocr: bool = True) -> ReadResult:
     method = "text"
+    words: list = []
     if mime == "application/pdf" or data[:5] == b"%PDF-":
         from pypdf import PdfReader
         reader = PdfReader(io.BytesIO(data))
         pages = [(p.extract_text() or "") for p in reader.pages]
         method = "pdf-text"
+        from .boxes import pdf_words, image_words
+        words = pdf_words(data)
+        words += [[] for _ in range(len(pages) - len(words))]
         # scanned PDF: pages with almost no text get OCR'd
         if ocr and any(len(p.strip()) < 20 for p in pages):
             try:
@@ -167,14 +173,25 @@ def read_document(data: bytes, mime: str, ocr: bool = True) -> ReadResult:
                                         os.path.join(td, f"p{i}")], check=True, capture_output=True)
                         png = next(f for f in os.listdir(td) if f.startswith(f"p{i}"))
                         from PIL import Image
-                        pages[i] = _ocr_image(Image.open(os.path.join(td, png)))
+                        im = Image.open(os.path.join(td, png))
+                        pages[i] = _ocr_image(im)
+                        try:
+                            words[i] = image_words(im)
+                        except Exception:
+                            words[i] = []
                 method = "pdf-text+ocr"
             except Exception:
                 pass
     elif mime.startswith("image/"):
         from PIL import Image
-        pages = [_ocr_image(Image.open(io.BytesIO(data)))] if ocr else [""]
+        im = Image.open(io.BytesIO(data))
+        pages = [_ocr_image(im)] if ocr else [""]
         method = "ocr-tesseract"
+        try:
+            from .boxes import image_words
+            words = [image_words(im)] if ocr else [[]]
+        except Exception:
+            words = [[]]
     else:
         pages = [data.decode("utf-8", errors="replace")]
 
@@ -183,4 +200,10 @@ def read_document(data: bytes, mime: str, ocr: bool = True) -> ReadResult:
     # Aadhaar never stored as text: mask to the last 4 digits before anything else sees the pages
     from .privacy import mask_aadhaar
     pages = [mask_aadhaar(p, id_proof=(pt == "id_proof" or doc_type == "id_proof"))[0] for p, pt in zip(pages, page_types)]
-    return ReadResult(pages, method, doc_type, scores, page_types, extract_fields(pages), [page_quality(p, method) for p in pages])
+    from .boxes import locate, mask_words
+    words = (words + [[] for _ in pages])[:len(pages)]
+    words = [mask_words(w, id_proof=(pt == "id_proof" or doc_type == "id_proof")) for w, pt in zip(words, page_types)]
+    fields = extract_fields(pages)
+    for f in fields:
+        f.bbox = locate(words[f.page - 1], f.value, pages[f.page - 1][max(0, f.start - 40):f.start]) if 0 < f.page <= len(words) else None
+    return ReadResult(pages, method, doc_type, scores, page_types, fields, [page_quality(p, method) for p in pages], words)
