@@ -689,6 +689,12 @@ def outcomes(c, job):
         c.execute("update cases set settled_amount=%s, received_amount=%s where id=%s", (o["settled"], received.get(cid), cid))
     stats["bank"] = {"credits": len(credits), "matched": len(matches), "by_method": _count(m["method"] for m in matches),
                      "unmatched_credits": len(credits) - len(matched_credit_ids)}
+    # deductions were rebuilt: re-mark them predicted / missed from the latest run, if there is one
+    last = c.execute("select id from replay_runs where import_id=%s and status='done' order by created_at desc limit 1", (imp["id"],)).fetchone()
+    if last:
+        from . import knowledge
+        for p in c.execute("select case_id, flags from replay_predictions where run_id=%s and checkpoint='final_filed'", (last["id"],)).fetchall():
+            knowledge.record_outcomes(c, str(p["case_id"]), p["flags"], "replay")
     _next(c, imp, "import.outcomes_built", "built")
     return stats
 
@@ -740,6 +746,10 @@ RULE_REASON = {"bill.nonpayable": {"NON_PAYABLE"}, "bill.room_proportion": {"PRO
 
 
 def rule_reasons(rule_id: str) -> set[str]:
+    if rule_id.startswith("learned."):              # learned.<reason code>.<group>: the cut it was learned from
+        return {rule_id.split(".")[1].upper()}
+    if rule_id == "doc.page_quality":
+        return set()                                 # a rescan request, not a missing document
     if rule_id in RULE_REASON:
         return RULE_REASON[rule_id]
     if rule_id.startswith("waiting."):
@@ -753,6 +763,47 @@ def rule_reasons(rule_id: str) -> set[str]:
     if rule_id.startswith(("clinical.", "defence.")):
         return {"NOT_MEDICALLY_JUSTIFIED", "DOCUMENT_MISSING"}
     return set()
+
+
+DOC_WORDS = {"investigation": {"investigation", "investigations", "diagnostic", "diagnostics", "ultrasound", "usg", "lab",
+                                "laboratory", "cbc", "x-ray", "xray", "scan", "radiology"},
+             "discharge_summary": {"discharge"}, "bill": {"bill", "itemised", "itemized", "breakup"},
+             "policy_card": {"policy", "e-card", "ecard", "card"}, "id_proof": {"id", "kyc", "aadhaar", "identity"},
+             "ot_notes": {"ot", "operation", "operative notes", "surgery notes"}, "implant_invoice": {"implant", "sticker", "invoice"},
+             "icu_chart": {"icu", "chart", "vitals"}}
+
+
+GENERIC_NONPAYABLE = re.compile(r"non[- ]?payable items|irdai|non[- ]?medical (items|expenses)|\bnme\b|consumables? not payable", re.I)
+
+
+def explains(rule_id: str, code: str, reason_text: str | None, flag: dict | None = None) -> bool:
+    """Did this flag point at this deduction? Money rules by reason code. Document and clinical flags only when the
+    payer's words name what the flag asked for: a missing-ultrasound flag does not get credit for an ECG cut."""
+    if code not in rule_reasons(rule_id):
+        return False
+    t = (reason_text or "").lower()
+    if rule_id == "bill.nonpayable" and (flag or {}).get("items"):
+        # the flag named lines; the cut must be for one of them, or worded generically ("non-payable items as per IRDAI")
+        words = {w for it in flag["items"] for w in re.findall(r"[a-z]{4,}", it.lower())}
+        return bool(GENERIC_NONPAYABLE.search(t)) or any(re.search(rf"\b{w}\b", t) for w in words)
+    if code not in ("DOCUMENT_MISSING", "NOT_MEDICALLY_JUSTIFIED") or rule_id.startswith("learned."):
+        return True
+    words: set[str] = set()
+    if rule_id.startswith("doc."):
+        typ = rule_id[4:]
+        words = DOC_WORDS.get(typ, set(typ.split("_")))
+    elif rule_id.startswith("clinical."):
+        from .scrubber import clinical
+        ev = rule_id[9:]
+        for p in clinical()["procedures"].values():
+            for e in p.get("evidence", []):
+                if e["id"] == ev:
+                    words |= set(e["any_keywords"]) | set(e["in_types"])
+        words |= set(ev.split("_"))
+        words |= {w for t_ in list(words) for w in DOC_WORDS.get(t_, set())}
+    else:
+        return True
+    return any(re.search(rf"\b{re.escape(w)}\b", t) for w in words if len(w) > 1)
 
 
 def commit_sha() -> str:
@@ -846,7 +897,8 @@ def run_claims(c, job):
         for cp, at in cursors(c, case).items():
             s = checks.run(c, str(case["id"]), sysuser, STAGE_AT[cp], trigger="replay", as_of=at, persist=False)
             flags = [{"rule_id": r["rule_id"], "level": r["level"], "severity": r.get("severity"),
-                      "rupees_at_risk": r.get("rupees_at_risk")} for r in s["results"] if r["level"] in ("red", "amber")]
+                      "rupees_at_risk": r.get("rupees_at_risk"), **({"items": r["items"]} if r.get("items") else {})}
+                     for r in s["results"] if r["level"] in ("red", "amber")]
             rupees = sum(float(f["rupees_at_risk"] or 0) for f in flags)
             events = [str(e["id"]) for e in c.execute("select id from payer_events where case_id=%s and received_at <= %s",
                                                      (case["id"], at)).fetchall()]
@@ -854,6 +906,10 @@ def run_claims(c, job):
                          values (%s,%s,%s,%s,%s,%s,%s,%s) on conflict do nothing""",
                       (run["id"], hid, case["id"], cp, at, Jsonb(flags), rupees, Jsonb({**s.get("_seen", {}), "events": events})))
             n += 1
+    # outcome rows for the knowledge loop: each deduction predicted or missed at final filing (latest run wins)
+    from . import knowledge
+    for p in c.execute("""select case_id, flags from replay_predictions where run_id=%s and checkpoint='final_filed'""", (run["id"],)).fetchall():
+        knowledge.record_outcomes(c, str(p["case_id"]), p["flags"], "replay")
     c.execute("update replay_runs set status='done' where id=%s", (run["id"],))
     return {"predictions": n}
 
@@ -888,7 +944,7 @@ def score(c, run_id: str, part: str = "holdout", checkpoint: str = "final_filed"
     by_code: dict = {}
     q_tp = q_fn = q_fp = 0
     for cid in ids:
-        ded = c.execute("select id, amount, reason_code, cause from deductions where case_id=%s", (cid,)).fetchall()
+        ded = c.execute("select id, amount, reason_code, cause, reason_text from deductions where case_id=%s", (cid,)).fetchall()
         for d in ded:
             lab = fix.get(str(d["id"]))
             if lab:
@@ -901,7 +957,7 @@ def score(c, run_id: str, part: str = "holdout", checkpoint: str = "final_filed"
         for d in prev:
             amt = float(d["amount"])
             tot_rupees += amt
-            hit = d["reason_code"] in predicted
+            hit = any(explains(f["rule_id"], d["reason_code"], d["reason_text"], f) for f in flags)
             caught_rupees += amt * hit
             b = by_code.setdefault(d["reason_code"], {"deductions": 0, "caught": 0, "rupees": 0.0, "rupees_caught": 0.0})
             b["deductions"] += 1

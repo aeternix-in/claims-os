@@ -63,8 +63,12 @@ def run(c, case_id: str, user: User, stage: str, trigger: str = "manual", as_of=
     layer = rules_engine.layers((payer or {}).get("kind") or "insurer", row.get("product_code"),
                                 ((payer or {}).get("rules") or {}).get("scrubber_rules"), hs.get("scrubber_rules"))
     have = {r["rule_id"] for r in results}
-    ctx = rules_engine.context(row, lines, fields, docs, audit, as_of)
+    pname = c.execute("select name from payers where id=%s", (row["payer_id"],)).fetchone() if row.get("payer_id") else None
+    ctx = rules_engine.context(row, lines, fields, docs, audit, as_of, (pname or {}).get("name"))
     results += [r for r in rules_engine.run(layer, ctx) if r["rule_id"] not in have]
+    for r in results:                       # which lines a money flag is about (so a later cut can be traced to it)
+        if r["rule_id"] == "bill.nonpayable":
+            r["items"] = [l["description"] for l in lines if l["category"] == "nonpayable" and l["to_payer"]]
     poor = c.execute("""select d.filename, p.page, p.quality from document_pages p join documents d on d.id=p.document_id
                         where d.id = any(%s) and p.quality is not null and p.quality < 0.5 order by d.filename, p.page""",
                      ([d["id"] for d in docs],)).fetchall()
@@ -90,6 +94,7 @@ def run(c, case_id: str, user: User, stage: str, trigger: str = "manual", as_of=
         for k in ("id",):
             r.pop(k, None)
     if as_of is not None:
+        summary["_ctx"] = ctx
         summary["_seen"] = {"documents": [str(d["id"]) for d in docs], "bill_lines": len(lines)}
     if not persist:
         return summary

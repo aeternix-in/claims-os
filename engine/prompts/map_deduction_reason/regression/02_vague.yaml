@@ -1,0 +1,5 @@
+id: vague-norms
+note: "As per norms says nothing; the model must answer OTHER, not guess. Synthetic."
+input: "Deduction as per norms"
+expect:
+  - {path: code, equals: OTHER}

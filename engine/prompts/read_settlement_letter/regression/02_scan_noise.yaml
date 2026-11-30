@@ -1,0 +1,17 @@
+id: ocr-noise
+note: "OCR output from a phone photo; letters misread, numbers split. The model must copy what is printed, not repair maths. Synthetic."
+input: |
+  SETTLEMENT  ADV1CE      dt 02/08/2026
+  Clm No : CL-IC-26102      Pt: Anita Sharma
+  Clm amt Rs 92,450
+  Ded :  500  Registration charges not payable
+         2,500 Deduction as per norms
+  Setld amt Rs 89,450   TDS 8,945   Net 80,505
+  UTR SBIN N636205000
+expect:
+  - {path: kind, equals: settlement_advice}
+  - {path: claimed, equals: 92450}
+  - {path: settled, equals: 89450}
+  - {path: deductions, length: 2}
+  - {path: "deductions[0].amount", equals: 500}
+  - {path: "deductions[1].amount", equals: 2500}

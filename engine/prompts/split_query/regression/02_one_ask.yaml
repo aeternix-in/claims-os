@@ -1,0 +1,5 @@
+id: one-ask
+note: "Synthetic."
+input: "Please provide the final bill with itemised breakup."
+expect:
+  - {path: asks, length: 1}

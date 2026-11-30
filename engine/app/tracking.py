@@ -70,6 +70,9 @@ def parse_date(s: str | None) -> date | None:
     return None
 
 
+REASON_SCHEMA = {"type": "object", "properties": {"code": {"type": "string", "enum": REASON_CODES}}, "required": ["code"]}
+
+
 def reason_code(text: str) -> tuple[str, str]:
     """(code, method). Rules first; the model maps the rest; OTHER when neither is sure."""
     t = text.lower()
@@ -77,8 +80,7 @@ def reason_code(text: str) -> tuple[str, str]:
         if re.search(rx, t):
             return code, "rules"
     try:
-        r = gw.call("map_deduction_reason", text, schema={"type": "object", "properties": {
-            "code": {"type": "string", "enum": REASON_CODES}}, "required": ["code"]})
+        r = gw.call("map_deduction_reason", text, schema=REASON_SCHEMA)
         return (r.data or {}).get("code", "OTHER"), "model"
     except gw.GatewayError:
         return "OTHER", "rules"

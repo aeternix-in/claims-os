@@ -1,0 +1,5 @@
+id: mixed-wording
+note: "Common TPA shorthand. Synthetic."
+input: "NME items - gloves, mask, admission kit (not payable)"
+expect:
+  - {path: code, equals: NON_PAYABLE}

@@ -1,0 +1,5 @@
+id: room-rent
+note: "Synthetic."
+input: "Excess room rent charged over eligible category; deducted accordingly"
+expect:
+  - {path: code, equals: ROOM_RENT_EXCESS}

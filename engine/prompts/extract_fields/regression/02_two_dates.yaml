@@ -1,0 +1,13 @@
+id: two-dates
+note: "The form's own date differs from the admission date; the model must not confuse them. Synthetic."
+input:
+  - |
+    REQUEST FOR CASHLESS HOSPITALISATION
+    Date: 16/07/2026
+    Patient Name: Anita Gupta
+    Policy No: IA-POL-880357
+    Date of Admission: 15/07/2026
+    Provisional Diagnosis: Cholelithiasis
+expect:
+  - {path: "fields[name=admission_date].value", normalised: 15/07/2026}
+  - {path: "fields[name=policy_number].value", equals: IA-POL-880357}

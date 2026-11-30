@@ -1,0 +1,18 @@
+id: discharge-summary
+note: "Synthetic discharge summary; every field printed once."
+input:
+  - |
+    DISCHARGE SUMMARY
+    Patient Name: Meena Sharma        Age: 46   Sex: F
+    UHID: UH300143      IP No: IP/26/10443
+    Date of Admission: 01/10/2026
+    Date of Discharge: 03/10/2026
+    Final Diagnosis: Acute appendicitis
+    ICD-10: K35.8
+    Treating Doctor: Dr. A. Mehta
+expect:
+  - {path: "fields[name=patient_name].value", normalised: Meena Sharma}
+  - {path: "fields[name=uhid].value", equals: UH300143}
+  - {path: "fields[name=admission_date].value", normalised: 01/10/2026}
+  - {path: "fields[name=discharge_date].value", normalised: 03/10/2026}
+  - {path: "fields[name=icd10].value", equals: K35.8}

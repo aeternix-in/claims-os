@@ -1,0 +1,5 @@
+id: clinical-wording
+note: "Synthetic."
+input: "Line of treatment does not justify hospitalisation for 4 days; 2 days allowed"
+expect:
+  - {path: code, one_of: [EXCESS_LOS, NOT_MEDICALLY_JUSTIFIED]}

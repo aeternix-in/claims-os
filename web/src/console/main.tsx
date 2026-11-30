@@ -349,6 +349,165 @@ function Cost({ back }: { back: () => void }) {
   );
 }
 
+
+// ------------------------------------------------------------------ Knowledge loop
+function Knowledge() {
+  const { data, err, reload } = useLoad<any>(() => call('/knowledge/summary'), []);
+  const [e2, setE2] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function run() { setBusy(true); try { await post('/knowledge/run'); reload(); } catch (e: any) { setE2(e.message); } setBusy(false); }
+  async function decide(id: string, approve: boolean) {
+    const note = approve ? (prompt('Note (optional)') ?? '') : prompt('Why reject it?');
+    if (!approve && !note) return;
+    try { await post(`/knowledge/candidates/${id}/decide`, { approve, note }); reload(); } catch (e: any) { setE2(e.message); }
+  }
+  if (!data) return <Err msg={err} />;
+  const t = data.totals;
+  return (
+    <div>
+      <div className="mb-3 flex items-center"><h1 className="flex-1 font-serif text-[26px]">Knowledge</h1>
+        <button className="btn" disabled={busy} onClick={run}>{busy ? 'Running…' : 'Run tonight’s job now'}</button></div>
+      <p className="mb-3 text-[13px] text-ink-3">Every payer deduction is marked predicted or missed. Missed preventable cuts that recur {data.min_rows}+ times in {data.window_days} days become rule candidates; a backtest shows what the rule would have done. Nothing goes live until a person approves it. Clinical reasons are never drafted from data.</p>
+      <Err msg={e2} />
+      <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
+        <Tile label="Deductions seen" value={t.n} sub={`${t.k} predicted before filing`} />
+        <Tile label="Preventable ₹ caught" value={pct(Number(t.prev) ? Number(t.prev_caught) / Number(t.prev) : null)} sub={`${rs(t.prev_caught)} of ${rs(t.prev)}`} />
+        <Tile label="Missed patterns (90 days)" value={data.groups.length} />
+        <Tile label="Candidates waiting" value={data.candidates.filter((x: any) => ['proposed', 'backtested', 'needs_author'].includes(x.status)).length} />
+      </div>
+      <Section title="Rule candidates" count={data.candidates.length} hint="Approve to add the rule to that payer's layer (same checks as a hand-written rule). Rejections are kept so the same pattern isn't proposed again.">
+        {data.candidates.map((x: any) => (
+          <div key={x.id} className="px-4 py-3 text-[13px]">
+            <div className="mb-1 flex flex-wrap items-center gap-2"><span className="font-medium">{x.payer}</span><span className="font-mono text-[12px]">{x.reason_code}</span>
+              <span className="text-ink-3">“{x.signature}” · {x.rows_90d} in 90 days · {rs(x.rupees_90d)}</span><span className="flex-1" /><Status s={x.status} /></div>
+            {x.rule ? <div className="mb-1"><div>{x.rule.title}</div><code className="text-[12px] text-ink-2">{x.rule.when}</code></div>
+              : <div className="text-ink-3">{x.rationale}</div>}
+            {x.backtest && <div className="text-[12px] text-ink-2">Backtest on {x.backtest.claims_checked} past claims: fires on {x.backtest.fired}, {x.backtest.with_this_cut} of them really cut this way
+              ({pct(x.backtest.precision)}{ci(x.backtest.precision_ci)}); catches {x.backtest.group_caught}/{x.backtest.group_size} of the pattern; {rs(x.backtest.rupees)}.
+              {x.backtest.fixture_problems?.length ? <span className="text-red-700"> Fixtures: {x.backtest.fixture_problems.join('; ')}</span> : null}</div>}
+            {x.decision_note && <div className="text-[12px] text-ink-3">Note: {x.decision_note}</div>}
+            {['proposed', 'backtested'].includes(x.status) && <div className="mt-2 flex gap-2">
+              <button className="btn btn-primary" onClick={() => decide(x.id, true)}>Approve</button>
+              <button className="btn" onClick={() => decide(x.id, false)}>Reject</button></div>}
+          </div>))}
+      </Section>
+      <div className="mt-6"><Section title="Catch rate by month" count={data.months.length} hint="Preventable rupees flagged before filing, by settlement month, for the current rules. A fall of more than 10 points is drift.">
+        {data.months.map((m: any) => (<div key={m.month} className="flex gap-4 px-4 py-2 text-[13px]"><span className="w-24">{new Date(m.month).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })}</span>
+          <span className="w-16">{pct(m.metrics.catch_rate_rupees)}</span><span className="text-ink-3">{m.metrics.caught}/{m.metrics.deductions} cuts · {rs(m.metrics.rupees_caught)} of {rs(m.metrics.rupees)}</span></div>))}
+      </Section></div>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ Payers: tariff, clocks
+function Payers() {
+  const { data, err, reload } = useLoad<any[]>(() => call('/payers'), []);
+  const [open, setOpen] = useState<string | null>(null);
+  return (
+    <div><h1 className="mb-3 font-serif text-[26px]">Payers</h1><Err msg={err} />
+      <div className="card divide-y">{(data ?? []).map((p) => (
+        <div key={p.id}>
+          <button className="flex w-full items-center gap-4 px-4 py-3 text-left text-[13px] hover:bg-surface-2" onClick={() => setOpen(open === p.id ? null : p.id)}>
+            <span className="flex-1 font-medium">{p.name}{p.via_tpa ? <span className="font-normal text-ink-3"> via {p.via_tpa}</span> : null}</span>
+            <span className="text-ink-3">{p.tariff ? `tariff from ${day(p.tariff.effective_from)} · ${p.tariff.rows} rows` : 'no tariff'}</span>
+            <span className="text-ink-3">{p.own_rules} own rules</span></button>
+          {open === p.id && <PayerView p={p} done={reload} />}
+        </div>))}</div>
+    </div>
+  );
+}
+
+function PayerView({ p, done }: { p: any; done: () => void }) {
+  const [file, setFile] = useState<File | null>(null);
+  const [eff, setEff] = useState(new Date().toISOString().slice(0, 10));
+  const [cols, setCols] = useState<Record<string, string> | null>(null);
+  const [pre, setPre] = useState<any>(null);
+  const [need, setNeed] = useState<any>(null);
+  const [err, setErr] = useState('');
+  const [clk, setClk] = useState<any>(p.clocks || {});
+  async function send(dry: boolean) {
+    if (!file) return;
+    setErr('');
+    const fd = new FormData(); fd.append('file', file); fd.append('effective_from', eff); fd.append('dry_run', String(dry));
+    if (cols) fd.append('columns', JSON.stringify(cols));
+    const { data } = await supabase.auth.getSession();
+    const res = await fetch(`${ENGINE}/payers/${p.id}/tariff`, { method: 'POST', body: fd, headers: { Authorization: `Bearer ${data.session?.access_token}`, ...(HOSPITAL ? { 'X-Hospital': HOSPITAL } : {}) } });
+    const b = await res.json();
+    if (res.status === 422 && b.detail?.code === 'mapping') { setNeed(b.detail); setCols(b.detail.guess); return; }
+    if (!res.ok) { setErr(typeof b.detail === 'string' ? b.detail : b.detail?.message || 'Failed'); return; }
+    setPre(b); setNeed(null);
+    if (!dry) done();
+  }
+  async function saveClocks() {
+    try { await call(`/payers/${p.id}/clocks`, { method: 'PUT', body: JSON.stringify(Object.fromEntries(Object.entries(clk).map(([k, v]) => [k, v ? Number(v) : null]))) }); done(); }
+    catch (e: any) { setErr(e.message); }
+  }
+  return (
+    <div className="grid gap-4 bg-surface-2 px-4 py-4 text-[13px] md:grid-cols-2">
+      <div><div className="mb-2 font-medium">Tariff (MoU rates and packages)</div>
+        <div className="mb-2 flex flex-wrap items-center gap-2"><input type="file" accept=".csv" onChange={(e) => { setFile(e.target.files?.[0] ?? null); setPre(null); setCols(null); }} />
+          <label>Effective from <input type="date" className="input" value={eff} onChange={(e) => setEff(e.target.value)} /></label></div>
+        {need && <div className="mb-2"><div className="mb-1 text-ink-3">Say which column is which (description and rate are needed):</div>
+          <div className="grid grid-cols-2 gap-2">{need.canonical.map((k: string) => (<label key={k}><span className="label">{k.replace('_', ' ')}</span>
+            <select className="input w-full" value={cols?.[k] || ''} onChange={(e) => setCols({ ...(cols || {}), [k]: e.target.value })}>
+              <option value="">—</option>{need.columns.map((c: string) => <option key={c}>{c}</option>)}</select></label>))}</div></div>}
+        <div className="flex gap-2"><button className="btn" disabled={!file} onClick={() => send(true)}>Check</button>
+          <button className="btn btn-primary" disabled={!pre || pre.saved} onClick={() => send(false)}>Save</button></div>
+        <Err msg={err} />
+        {pre && <div className="mt-2"><div>{pre.items} items, {pre.packages} packages{pre.refused.length ? `, ${pre.refused.length} rows refused` : ''}.
+          Matches {pre.bill_lines_matched} bill lines ({pre.lines_above_tariff} billed above the tariff){pre.saved ? `; priced ${pre.open_lines_priced} lines on open claims.` : '.'}</div>
+          {pre.refused.slice(0, 5).map((r: string) => <div key={r} className="text-red-700">{r}</div>)}
+          {pre.examples.map((x: any, i: number) => <div key={i} className="text-ink-3">{x.line} at {rs(x.billed)} → {x.tariff} {rs(x.rate)}</div>)}</div>}
+      </div>
+      <div><div className="mb-2 font-medium">Turnaround (from the MoU)</div>
+        <p className="mb-2 text-ink-3">Blank uses IRDAI: pre-auth 60 min, final approval 180 min; filing window from the pack.</p>
+        {[['preauth_minutes', 'Pre-auth, minutes'], ['final_minutes', 'Final approval, minutes'], ['claim_file_days', 'File claim within, days']].map(([k, l]) => (
+          <label key={k} className="mb-1 flex items-center gap-2"><span className="w-44">{l}</span>
+            <input className="input w-24" value={clk[k] ?? ''} onChange={(e) => setClk({ ...clk, [k]: e.target.value })} /></label>))}
+        <button className="btn mt-1" onClick={saveClocks}>Save turnaround</button></div>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ Models: regression and bake-off
+function Models() {
+  const { data, err, reload } = useLoad<any>(() => call('/bakeoff'), []);
+  const imps = useLoad<any[]>(() => call('/imports'), []);
+  const [sel, setSel] = useState<string[]>([]);
+  const [imp, setImp] = useState('');
+  const [purpose, setPurpose] = useState('extract_fields');
+  const [e2, setE2] = useState('');
+  async function start() {
+    setE2('');
+    try { await post('/bakeoff', { import_id: imp, models: sel, purpose, packets: 10 }); await runJobs(); reload(); } catch (e: any) { setE2(e.message); }
+  }
+  if (!data) return <Err msg={err} />;
+  return (
+    <div><h1 className="mb-3 font-serif text-[26px]">Models</h1>
+      <Section title="Prompt regression" count={data.regressions.length} hint="Latest run per purpose. Run `python -m app.prompt_eval regress --live --record` with the model key after changing a prompt; CI replays the recordings.">
+        {data.regressions.map((r: any) => (<div key={r.purpose + r.mode} className="flex gap-4 px-4 py-2 text-[13px]"><span className="w-52 font-mono text-[12px]">{r.purpose}</span>
+          <span className="w-20">{r.prompt_version}</span><span className="w-20">{r.mode}</span><span className={r.passed === r.cases ? 'text-good' : 'text-red-700'}>{r.passed}/{r.cases}</span>
+          <span className="text-ink-3">{r.model} · {day(r.created_at)}</span></div>))}
+      </Section>
+      <div className="mt-6 card p-4 text-[13px]"><div className="mb-2 font-medium">Bake-off</div>
+        <p className="mb-2 text-ink-3">The same labelled packets through each model. Truth is what people labelled (fields) or the reconciled outcome (settlement letters).</p>
+        <div className="flex flex-wrap items-center gap-3">
+          <select className="input" value={imp} onChange={(e) => setImp(e.target.value)}><option value="">Import…</option>{(imps.data ?? []).map((i) => <option key={i.id} value={i.id}>{i.filename}</option>)}</select>
+          <select className="input" value={purpose} onChange={(e) => setPurpose(e.target.value)}><option value="extract_fields">Field reading</option><option value="read_settlement_letter">Settlement letters</option></select>
+          {data.models.map((m: string) => <label key={m}><input type="checkbox" className="mr-1" checked={sel.includes(m)} onChange={(e) => setSel(e.target.checked ? [...sel, m] : sel.filter((x) => x !== m))} />{m}</label>)}
+          <button className="btn btn-primary" disabled={!imp || !sel.length} onClick={start}>Run on 10 packets</button></div>
+        <Err msg={e2} />
+      </div>
+      {data.runs.map((r: any) => (
+        <div key={r.id} className="card mt-3 overflow-x-auto p-4 text-[13px]"><div className="mb-2 text-ink-3">{r.purpose} · {r.packets} packets · {day(r.created_at)}</div>
+          <table className="w-full"><thead className="text-left text-ink-3"><tr><th className="py-1 font-medium">Model</th><th className="font-medium">Accuracy</th><th className="font-medium">Failures</th><th className="font-medium">Cost</th><th className="font-medium">Avg ms</th><th className="font-medium">By field</th></tr></thead>
+            <tbody>{Object.entries(r.results).map(([m, x]: any) => (<tr key={m} className="border-t"><td className="py-1 font-mono text-[12px]">{m}</td><td>{pct(x.accuracy)}{ci(x.accuracy_ci)}</td>
+              <td>{x.failures}</td><td>{rs(x.cost_inr)}</td><td>{x.avg_latency_ms ?? '—'}</td>
+              <td className="text-[12px] text-ink-3">{Object.entries(x.by_field).map(([k, v]: any) => `${k} ${v.right}/${v.of}`).join(' · ')}</td></tr>))}</tbody></table></div>))}
+    </div>
+  );
+}
+
 // ------------------------------------------------------------------ Replay runs
 function Runs({ id }: { id: string }) {
   const { data, err, reload } = useLoad<any[]>(() => call(`/replay/runs?import_id=${id}`), [id]);
@@ -425,7 +584,7 @@ function Console() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [me, setMe] = useState<any>(null);
   const [err, setErr] = useState('');
-  const [view, setView] = useState<{ imp?: string; tab: string; cost?: boolean }>({ tab: 'claims' });
+  const [view, setView] = useState<{ imp?: string; tab: string; page?: string }>({ tab: 'claims' });
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setSession(data.session));
     const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => setSession(s));
@@ -459,12 +618,14 @@ function Console() {
             {me.grants.map((g: any) => <option key={g.id} value={g.id} className="text-black">{g.name}</option>)}</select>
         ) : <span className="text-[13px] opacity-80">{me.hospital?.name}</span>}
         <button className="text-[13px] opacity-80 hover:opacity-100" onClick={() => setView({ tab: 'claims' })}>Imports</button>
-        <button className="text-[13px] opacity-80 hover:opacity-100" onClick={() => setView({ tab: 'claims', cost: true })}>AI cost</button>
+        {[['knowledge', 'Knowledge'], ['payers', 'Payers'], ['models', 'Models'], ['cost', 'AI cost']].map(([k, l]) => (
+          <button key={k} className="text-[13px] opacity-80 hover:opacity-100" onClick={() => setView({ tab: 'claims', page: k })}>{l}</button>))}
         <span className="flex-1" /><span className="text-[13px] opacity-80">{me.name} · {me.staff_role || me.role}</span>
         <button className="text-[13px] underline opacity-80" onClick={() => supabase.auth.signOut()}>Sign out</button>
       </header>
       <main className="mx-auto max-w-6xl px-5 py-6">
-        {view.cost ? <Cost back={() => setView({ tab: 'claims' })} /> : view.imp ? <ImportView id={view.imp} back={() => setView({ tab: 'claims' })} tab={view.tab} setTab={(t) => setView({ ...view, tab: t })} />
+        {view.page === 'cost' ? <Cost back={() => setView({ tab: 'claims' })} /> : view.page === 'knowledge' ? <Knowledge />
+          : view.page === 'payers' ? <Payers /> : view.page === 'models' ? <Models /> : view.imp ? <ImportView id={view.imp} back={() => setView({ tab: 'claims' })} tab={view.tab} setTab={(t) => setView({ ...view, tab: t })} />
           : <Imports open={(id) => setView({ imp: id, tab: 'claims' })} />}
       </main>
     </div>

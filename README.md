@@ -482,6 +482,34 @@ claimed minus settled, otherwise the letter goes to review. Unclear deduction re
 **Synthetic bundle.** `python engine/tests/bundle.py /tmp/bundle.zip` writes a 50-claim bundle with an answer key
 (see the docstring). `tests/test_replay_live.py` is the Gate-1 acceptance suite over it.
 
+## Phase B: learning from outcomes, tariffs, prompts and models
+
+**Knowledge loop** (`app/knowledge.py`, console → Knowledge). Every payer deduction becomes an outcome row marked
+predicted (a pre-filing flag named it: money rules by reason code, document and clinical flags only when the payer's
+words name what the flag asked for) or missed. Replay runs write them; live claims are picked up nightly. The worker
+queues `knowledge.nightly` for each hospital at 02:00 IST: missed preventable cuts are grouped by payer, reason code,
+procedure (not for billing cuts) and the payer's wording; a group seen 3+ times in 90 days becomes a candidate.
+Candidates are drafted only where the data says enough (a billed item the payer names, a document the payer asks for,
+a stay length); clinical reasons and anything else wait for a person. Each candidate is backtested over past claims
+at their final-filing cursor (how often it fires, how often that was a real cut, rupees) and approved or rejected in
+the console; an approved rule goes into the payer's layer through the normal validation. Catch rate by settlement
+month is kept per rulebook (`time_tests`); a fall of more than 10 points is shown as drift. Run now:
+`POST /knowledge/run`.
+
+**Tariffs** (`app/tariffs.py`, console → Payers). Upload the MoU tariff per payer as CSV: columns are guessed or
+mapped by hand; "Check" shows rows read and refused, and how many bill lines it matches and prices above the tariff;
+"Save" records it with an effective date (the previous one is superseded, kept for older admissions), prices the bill
+lines of open claims (`mou_rate`) and puts package rates in the payer's rules. Turnaround per payer is edited there too.
+
+**Prompt regression** (`prompts/<purpose>/regression/*.yaml`, synthetic cases with checks). CI replays recorded
+answers for the current prompt version; a changed prompt shows as "needs recording" until the live set is run:
+`python -m app.prompt_eval regress --live --record` (needs the model key; results in `prompt_regressions`).
+No recordings ship yet: they must come from the real model.
+
+**Model bake-off** (console → Models, or `python -m app.prompt_eval bakeoff --hospital H --import I --models a,b`).
+The same labelled packets through each configured model (MODEL_* or `BAKEOFF_MODELS`); truth is the blind labels
+(field reading) or the reconciled outcome (settlement letters); accuracy per field with ranges, failures, cost, latency.
+
 ## Deploy
 - **Web → Netlify:** site from this repo; `web/netlify.toml` sets the build. Add the three `VITE_*` variables.
 - **Engine → Fly.io (`bom`) or Render:** `docker build -f engine/Dockerfile .` **from the repo root** (it includes

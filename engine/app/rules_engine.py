@@ -212,7 +212,8 @@ def _num(v):
         return None
 
 
-def context(row: dict, lines: list[dict], fields: list[dict], docs: list[dict], audit: dict | None, as_of=None) -> dict:
+def context(row: dict, lines: list[dict], fields: list[dict], docs: list[dict], audit: dict | None, as_of=None,
+            payer: str | None = None) -> dict:
     """Everything rules may read, from what the engine can see (the time cursor has already filtered the inputs)."""
     from .reader import parse_date
     adm, dis = row.get("admitted_at"), row.get("discharged_at")
@@ -233,7 +234,11 @@ def context(row: dict, lines: list[dict], fields: list[dict], docs: list[dict], 
                    "valid_from": row.get("valid_from"), "valid_to": row.get("valid_to"), "inception": row.get("inception_date"),
                    "copay_pct": _num(row.get("copay_pct")), "product": row.get("product_code")},
         "bill": {"lines_total": billed, "printed_total": printed, "room_days": room_days, "lines": len(lines),
-                 "discharge_date": bill_dod, "admissible": (audit or {}).get("admissible")},
+                 "discharge_date": bill_dod, "admissible": (audit or {}).get("admissible"),
+                 "text": " | ".join(f"{l['category']} {l.get('description') or ''}".lower() for l in lines) if lines else None,
+                 "categories": sorted({l["category"] for l in lines})},
+        "record": " ".join((d.get("text") or "") for d in docs).lower()[:60000] if docs else None,
+        "payer": payer,
         "docs": sorted({d["doc_type"] for d in docs}),
         "fields": fval,
         "today": (as_of.date() if as_of is not None else date.today()),

@@ -1,0 +1,27 @@
+id: clean-advice
+note: "A typical TPA settlement advice; every number printed once. Synthetic."
+input: |
+  SETTLEMENT ADVICE
+  Date: 14/07/2026
+  From: TPA One
+  Claim No: CL-IA-26100
+  Pre-auth No: PA-IA-55200
+  Patient Name: Ravi Kumar
+  Amount claimed: Rs 81,300
+  Deductions:
+  Rs 1,300 - Non-payable items: admission kit and toiletries (IRDAI list)
+  Rs 3,400 - Agreed discount 5% as per MoU
+  Amount settled: Rs 76,600
+  TDS deducted: Rs 7,660
+  Net amount paid: Rs 68,940
+  UTR: HDFCN636201300
+expect:
+  - {path: kind, equals: settlement_advice}
+  - {path: claim_no, equals: CL-IA-26100}
+  - {path: claimed, equals: 81300}
+  - {path: settled, equals: 76600}
+  - {path: tds, equals: 7660}
+  - {path: utr, equals: HDFCN636201300}
+  - {path: deductions, length: 2}
+  - {path: "deductions[0].amount", equals: 1300}
+  - {path: "deductions[1].reason_text", contains: discount}

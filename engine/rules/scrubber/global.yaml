@@ -6,8 +6,9 @@
 # example contexts on which the rule must fire (fail) and must not fire (pass). CI runs every fixture.
 #
 # Expressions read: case.{doa,dod,los,procedure,icd10,diagnosis,room_category}, policy.{sum_insured,balance,valid_from,
-# valid_to,inception,copay_pct,product}, bill.{lines_total,printed_total,room_days,lines,discharge_date,admissible},
-# docs (list of document types), fields (first value per field name), today.
+# valid_to,inception,copay_pct,product}, bill.{lines_total,printed_total,room_days,lines,discharge_date,admissible,
+# text (every line's category and description, lower case), categories}, record (all document text, lower case),
+# payer (payer name), docs (list of document types), fields (first value per field name), today.
 # Functions: days(a, b) = b - a in days; has(text, word, ...); startswith(text, prefix, ...); known(x); abs; min; max; len.
 # A rule whose inputs are unknown for a claim does not fire.
 version: 2026.11.2

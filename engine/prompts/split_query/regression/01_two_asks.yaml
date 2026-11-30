@@ -1,0 +1,5 @@
+id: two-asks
+note: "Synthetic query with two distinct asks."
+input: "Kindly justify the medical necessity of admission and submit the past treatment records for the last 2 years."
+expect:
+  - {path: asks, length: 2}

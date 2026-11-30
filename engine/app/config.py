@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     model_small: str = "gemini-3.5-flash-lite"      # AI Studio retired 2.5 for new accounts (Nov 2026); override by env
     model_mid: str = "gemini-3.5-flash"
     model_large: str = "gemini-3.1-pro-preview"
+    bakeoff_models: str = ""                         # extra models the bake-off may try, comma separated
     model_embed: str = "gemini-embedding-001"
     gateway_log_strict: bool = False
     signoff_required: bool = True

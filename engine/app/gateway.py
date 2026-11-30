@@ -108,6 +108,7 @@ class ModelResult:
     output_tokens: int | None = None
     latency_ms: int = 0
     masked_items: int = 0
+    cost_inr: float | None = None
 
 
 @dataclass
@@ -286,6 +287,12 @@ def model_for(tier: str) -> str:
     return {"small": s.model_small, "mid": s.model_mid, "large": s.model_large, "embed": s.model_embed}[tier]
 
 
+def allowed_models() -> set[str]:
+    """A call may name a model only for the bake-off, and only one configured here."""
+    s = get_settings()
+    return {s.model_small, s.model_mid, s.model_large} | {m.strip() for m in (s.bakeoff_models or "").split(",") if m.strip()}
+
+
 # ---------------------------------------------------------------- the call
 def _log(row: dict) -> None:
     try:
@@ -384,7 +391,7 @@ def _cache_put(key: str, hospital_id, purpose, model, version, text) -> None:
 
 def call(purpose: str, prompt: str, *, hospital_id: str | None = None, case_id: str | None = None,
          actor_id: str | None = None, images: list[Image] | None = None, schema: dict | None = None,
-         system: str | None = None, run_mode: str | None = None) -> ModelResult:
+         system: str | None = None, run_mode: str | None = None, model: str | None = None) -> ModelResult:
     """Run one model call for a registered purpose (spec 14): versioned prompt, masking, cache, temperature 0,
     schema check with one repair retry, logging with cost. Raises GatewayError on refusal or failure; the
     caller then sends the item to a person, never a guess."""
@@ -402,7 +409,11 @@ def call(purpose: str, prompt: str, *, hospital_id: str | None = None, case_id: 
 
     pr = load_prompt(purpose)
     sys_text = system if system is not None else pr.get("system")
-    model = model_for(p.tier)
+    if model is not None and model not in allowed_models():
+        row["error"] = "model not allowed"
+        _log(row)
+        raise GatewayError("model_not_allowed", f"'{model}' is not a configured model (MODEL_* or BAKEOFF_MODELS)")
+    model = model or model_for(p.tier)
     sent, n_masked = mask(prompt) if p.mask else (prompt, 0)
     img_hashes = [hashlib.sha256(i.data).hexdigest() for i in images or []]
     key = hashlib.sha256(json.dumps([purpose, model, pr["version"], sys_text, sent, img_hashes, schema],
@@ -469,6 +480,7 @@ def call(purpose: str, prompt: str, *, hospital_id: str | None = None, case_id: 
         res.latency_ms = row["latency_ms"] = int((time.monotonic() - t0) * 1000)
         row.update(input_tokens=res.input_tokens, output_tokens=res.output_tokens,
                    cost_inr=_price(model, res.input_tokens, res.output_tokens) if not row["cache_hit"] else 0)
+        res.cost_inr = row["cost_inr"]
         _log(row)
     return res
 

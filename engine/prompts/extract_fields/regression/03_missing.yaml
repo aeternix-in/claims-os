@@ -1,0 +1,12 @@
+id: missing-fields
+note: "No discharge date or amount printed: the model must leave them out, not invent them. Synthetic."
+input:
+  - |
+    ADMISSION NOTE
+    Patient Name: Vikram Singh
+    Date of Admission: 10/08/2026
+    Chief complaints: pain abdomen
+expect:
+  - {path: "fields[name=discharge_date].value", absent: true}
+  - {path: "fields[name=total_amount].value", absent: true}
+  - {path: "fields[name=patient_name].value", normalised: Vikram Singh}

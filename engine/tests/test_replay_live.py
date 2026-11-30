@@ -205,8 +205,11 @@ def test_score_freeze_and_report(world, run):
     dev = g["dev"]
     assert dev["claims"] == 35 and dev["catch_rate_rupees"] is not None
     # the rules see non-payables, room cuts and missing reports in the packet; they should catch most preventable rupees
-    assert dev["catch_rate_rupees"] >= 0.6, dev
-    assert dev["by_reason"]["NON_PAYABLE"]["caught"] == dev["by_reason"]["NON_PAYABLE"]["deductions"]
+    # well below 100%: the bundle carries habits the rules don't know yet (the knowledge loop test learns them)
+    assert 0.5 <= dev["catch_rate_rupees"] < 0.95, dev
+    np_ = dev["by_reason"]["NON_PAYABLE"]
+    # admission kits are caught; Insurer C's registration-fee cuts are not (yet): that is what the knowledge loop learns
+    assert 0 < np_["caught"] < np_["deductions"]
     assert "holdout" not in g                                   # the holdout is not scored until frozen
     f = c.post(f"/replay/runs/{run}/freeze", headers=H("ops@aeternix.in")).json()
     assert f["frozen"] and len(f["metrics_sha256"]) == 64 and f["metrics"]["final_filed"]["claims"] == 15
@@ -241,7 +244,7 @@ def test_only_the_scorer_reads_labels():
     nothing replay calls on the engine side (checks.run) is given them."""
     app_dir = Path(__file__).parent.parent / "app"
     readers = [p.name for p in app_dir.glob("*.py") if re.search(r"\b(from|join) labels\b", p.read_text())]
-    assert readers == ["replay.py"]
+    assert sorted(readers) == ["prompt_eval.py", "replay.py"]       # Replay's scorer/queues and the bake-off's truth
     src = (app_dir / "replay.py").read_text()
     run_claims = src[src.index("def run_claims"):src.index("# ---------------------------------------------------------------- scoring")]
     assert "labels" not in run_claims
@@ -407,3 +410,140 @@ def test_fields_carry_boxes_and_id_cards_keep_no_numbers(world):
     w = raw.execute("""select string_agg(x->>0, ' ') t from document_pages p join documents d on d.id=p.document_id,
                        jsonb_array_elements(p.words) x where d.import_id=%s and d.doc_type='id_proof'""", (imp,)).fetchone()["t"]
     assert w and not __import__("re").search(r"\d{4}", w)
+
+
+def test_knowledge_loop_learns_the_payer_habits_it_missed(world, run):
+    """The rules miss two recurring habits in the bundle (Insurer C cuts registration charges; Insurer A cuts lap
+    chole claims without a pre-op ECG). The loop groups them, drafts a rule for each, backtests, and an approved
+    rule catches them on the next run."""
+    c, H, raw, imp, key = world["c"], world["H"], world["raw"], world["imp"], world["key"]
+    ops = H("ops@aeternix.in")
+    hid = raw.execute("select hospital_id from cases where import_id=%s limit 1", (imp,)).fetchone()["hospital_id"]
+    raw.execute("delete from missed_groups where hospital_id=%s", (hid,))            # earlier runs of the suite on this database
+    raw.execute("delete from outcome_rows where hospital_id=%s and case_id not in (select id from cases where import_id=%s)", (hid, imp))
+    # outcome rows were written by the run: every deduction marked predicted or missed
+    n = raw.execute("""select count(*) n, count(*) filter (where predicted) k from outcome_rows r join cases cs on cs.id=r.case_id
+                       where cs.import_id=%s""", (imp,)).fetchone()
+    assert n["n"] == sum(len(v["deductions"]) for v in key["claims"].values()) and 0 < n["k"] < n["n"]
+    # run the nightly job as of the last ECG cut, so the 90-day window sits over the synthetic pattern
+    today = raw.execute("""select max(occurred_on) d from outcome_rows r join cases cs on cs.id=r.case_id
+                           where cs.import_id=%s and r.reason_text ilike '%%ecg%%'""", (imp,)).fetchone()["d"]
+    s = c.post(f"/knowledge/run?today={today}", headers=ops).json()
+    byword = {g["signature"]: g for g in s["groups"]}
+    assert any("registration" in k for k in byword) and any("ecg" in k for k in byword)
+    cands = {x["reason_code"]: x for x in s["candidates"] if x["status"] == "backtested"}
+    reg, ecg = cands["NON_PAYABLE"], cands["DOCUMENT_MISSING"]
+    assert 'has(bill.text, "registration")' in reg["rule"]["when"] and reg["payer"] == "Insurer C"
+    assert 'not has(record, "ecg")' in ecg["rule"]["when"] and 'case.procedure == "lapchole"' in ecg["rule"]["when"]
+    bt = reg["backtest"]
+    assert bt["fixture_problems"] == [] and bt["group_caught"] == bt["group_size"] > 0 and bt["without_it"] <= bt["fired"]
+    assert bt["precision"] >= 0.8
+    # groups below 3 in 90 days don't become candidates; clinical reasons are never drafted
+    assert all(x["rows_90d"] >= 3 for x in s["candidates"])
+    # approve the registration rule; reject needs a reason
+    assert c.post(f"/knowledge/candidates/{ecg['id']}/decide", headers=ops, json={"approve": False}).status_code == 422
+    assert c.post(f"/knowledge/candidates/{reg['id']}/decide", headers=H("rev@aeternix.in"), json={"approve": True}).status_code == 403
+    assert c.post(f"/knowledge/candidates/{reg['id']}/decide", headers=ops, json={"approve": True, "note": "MoU clause 7"}).status_code == 200
+    assert c.post(f"/knowledge/candidates/{reg['id']}/decide", headers=ops, json={"approve": True}).status_code == 409
+    pid = raw.execute("select id from payers where name='Insurer C' and hospital_id=(select hospital_id from cases where import_id=%s limit 1)",
+                      (imp,)).fetchone()["id"]
+    layer = raw.execute("select rules->'scrubber_rules' r from payers where id=%s", (pid,)).fetchone()["r"]
+    assert any(r["id"] == reg["rule"]["id"] for r in layer)
+    # a new run now predicts those cuts
+    run2 = c.post("/replay/runs", headers=ops, json={"import_id": imp}).json()["run_id"]
+    world["jobs"].run_pending(ignore_delay=True)
+    hit = raw.execute("""select count(*) n from replay_predictions p, jsonb_array_elements(p.flags) f
+                         where p.run_id=%s and p.checkpoint='final_filed' and f->>'rule_id'=%s""", (run2, reg["rule"]["id"])).fetchone()["n"]
+    assert hit >= bt["group_size"]
+    again = c.post(f"/knowledge/run?today={today}", headers=ops).json()
+    assert not any(x["reason_code"] == "NON_PAYABLE" and "registration" in x["signature"] and x["status"] in ("proposed", "backtested")
+                   for x in again["candidates"])
+    assert again["months"] and all("catch_rate_rupees" in m["metrics"] for m in again["months"])
+    # clean up the payer layer for other tests
+    raw.execute("update payers set rules = rules - 'scrubber_rules' where id=%s", (pid,))
+
+
+def test_tariff_upload_maps_previews_supersedes_and_prices_open_bills(world):
+    c, H, raw, imp = world["c"], world["H"], world["raw"], world["imp"]
+    owner = H("owner@demo.in")
+    pid = str(raw.execute("""select id from payers where name='Insurer B' and hospital_id=(select hospital_id from cases where import_id=%s limit 1)""",
+                          (imp,)).fetchone()["id"])
+    raw.execute("delete from tariff_uploads where payer_id=%s", (pid,))             # earlier runs of the suite
+    odd = "Head,Thing,Money\nroom,General ward,2200\n"
+    r = c.post(f"/payers/{pid}/tariff", headers=owner, files={"file": ("t.csv", odd, "text/csv")}, data={"effective_from": "2026-01-01"})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "mapping"
+    csv_ = ("Item Code,Service Name,Service Head,Agreed Rate,Type,Procedure\n"
+            "R01,General ward,room,2200,item,\nC01,Consultant visits,consult,1000,item,\nO01,OT charges,ot,20000,item,\n"
+            ",Laparoscopic cholecystectomy package,,65000,package,lapchole\n,Broken row,,,item,\n")
+    pre = c.post(f"/payers/{pid}/tariff", headers=owner, files={"file": ("mou.csv", csv_, "text/csv")}, data={"effective_from": "2026-01-01"}).json()
+    assert pre["items"] == 3 and pre["packages"] == 1 and len(pre["refused"]) == 1
+    assert pre["bill_lines_matched"] > 0 and pre["lines_above_tariff"] > 0        # wards at 2500 and OT at 22000 are above
+    assert not raw.execute("select 1 from tariff_uploads where payer_id=%s", (pid,)).fetchone()      # a dry run saves nothing
+    case = raw.execute("select id, stage from cases where import_id=%s and payer_id=%s and room_category='general' limit 1", (imp, pid)).fetchone()
+    raw.execute("update cases set stage='claim' where id=%s", (case["id"],))
+    try:
+        s = c.post(f"/payers/{pid}/tariff", headers=owner, files={"file": ("mou.csv", csv_, "text/csv")},
+                   data={"effective_from": "2026-01-01", "dry_run": "false"}).json()
+        assert s["saved"] and s["open_lines_priced"] >= 3
+        mou = {r["description"]: r["mou_rate"] for r in raw.execute("select description, mou_rate from bill_lines where case_id=%s", (case["id"],)).fetchall()}
+        assert mou["General ward"] == 2200 and mou["OT charges"] == 20000 and mou["Medicines"] is None
+        assert raw.execute("select rules->'package_rates'->>'lapchole' r from payers where id=%s", (pid,)).fetchone()["r"] in ("65000", "65000.0")
+        s2 = c.post(f"/payers/{pid}/tariff", headers=owner, files={"file": ("mou2.csv", csv_.replace("2200", "2300"), "text/csv")},
+                    data={"effective_from": "2026-06-01", "dry_run": "false"}).json()
+        assert s2["saved"]
+        ups = c.get(f"/payers/{pid}/tariff", headers=owner).json()["uploads"]
+        assert [u["status"] for u in ups] == ["active", "superseded"]
+        assert c.post(f"/payers/{pid}/tariff", headers=H("desk@demo.in"), files={"file": ("x.csv", csv_, "text/csv")},
+                      data={"effective_from": "2026-01-01"}).status_code == 403
+    finally:
+        raw.execute("update cases set stage=%s where id=%s", (case["stage"], case["id"]))
+        raw.execute("update payers set rules = rules - 'package_rates' - 'tariff_upload_id' where id=%s", (pid,))
+
+
+def test_bakeoff_scores_models_against_peoples_labels(world):
+    """Two configured models over labelled packets: accuracy per field (truth = blind labels), cost, latency."""
+    import re as _re
+    from app import gateway as gw
+    c, H, raw, imp, jobs = world["c"], world["H"], world["raw"], world["imp"], world["jobs"]
+    rev, ops = H("rev@aeternix.in"), H("ops@aeternix.in")
+    for _ in range(4):                                          # label a few fields blind, reading them off the page
+        f = c.get(f"/labelling/next?import_id={imp}", headers=rev).json()["field"]
+        v = raw.execute("select value from extracted_fields where id=%s", (f["id"],)).fetchone()["value"]
+        c.post("/labels", headers=rev, json={"target_type": "field", "target_ref": f["id"], "value": {"value": v}})
+    from app.config import get_settings
+    small, mid = get_settings().model_small, get_settings().model_mid
+
+    def answer(prompt, images):                                 # the "mid" model reads names; the "small" one misses them
+        out = []
+        for name, rx in (("patient_name", r"Patient Name:\s*([A-Za-z .]+)"), ("uhid", r"UHID:\s*(\S+)"),
+                         ("admission_date", r"Date of Admission:\s*(\S+)"), ("discharge_date", r"Date of Discharge:\s*(\S+)"),
+                         ("diagnosis", r"Diagnosis:\s*([^\n]+)"), ("icd10", r"ICD-10:\s*(\S+)"), ("policy_number", r"Policy No:\s*(\S+)"),
+                         ("total_amount", r"Grand Total:\s*Rs\s*([\d,]+)")):
+            m = _re.search(rx, prompt)
+            if m:
+                out.append({"name": name, "value": m.group(1).strip(), "page": 1, "quote": m.group(0), "confidence": 0.9})
+        return {"doc_type": "other", "fields": out}
+    fake = gw.FakeProvider()
+    fake.answer("extract_fields", answer)
+    calls = []
+    orig = fake.generate
+
+    def gen(model, purpose, prompt, images, schema, system):
+        calls.append(model)
+        r = orig(model, purpose, prompt, images, schema, system)
+        if model == small and isinstance(r, dict):
+            r = {**r, "fields": [x for x in r["fields"] if x["name"] != "patient_name"]}
+        return r
+    fake.generate = gen
+    gw.set_provider(fake)
+    try:
+        assert c.post("/bakeoff", headers=ops, json={"import_id": imp, "models": ["gpt-unknown"]}).status_code == 422
+        assert c.post("/bakeoff", headers=ops, json={"import_id": imp, "models": [small, mid], "packets": 10}).status_code == 200
+        jobs.run_pending(ignore_delay=True)
+    finally:
+        gw.set_provider(gw.FakeProvider())
+    runs = c.get("/bakeoff", headers=ops).json()["runs"]
+    res = runs[0]["results"]
+    assert set(res) == {small, mid} and runs[0]["packets"] >= 1
+    assert res[mid]["accuracy"] >= res[small]["accuracy"]
+    assert {small, mid} <= set(calls)

@@ -1,0 +1,12 @@
+id: query-letter
+note: "A query, not a settlement; no amounts must be invented. Synthetic."
+input: |
+  QUERY LETTER
+  Date: 20/06/2026
+  From: TPA Two
+  Claim No: CL-IC-26105
+  Please submit the investigation reports and the indoor case papers to process this claim.
+expect:
+  - {path: kind, equals: query}
+  - {path: settled, absent: true}
+  - {path: deductions, length: 0}

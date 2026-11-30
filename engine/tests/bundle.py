@@ -79,6 +79,8 @@ def make(n: int = 50, seed: int = 7, tag: str = ""):
         single = rnd.random() < 0.28
         room_rate = 6500 if single else 2500
         nonpay = rnd.random() < 0.4
+        reg_fee = payer == "Insurer C" and rnd.random() < 0.85          # Insurer C never pays registration (not in IRDAI list wording we check)
+        ecg_cut = payer == "Insurer A" and proc_id == "lapchole" and rnd.random() < 0.9   # Insurer A wants a pre-op ECG for lap chole
         no_report = rnd.random() < 0.14
         copay = rnd.random() < 0.2
         unexplained = rnd.random() < 0.06
@@ -97,6 +99,8 @@ def make(n: int = 50, seed: int = 7, tag: str = ""):
                 ("consumables", "Surgical consumables", 1, 5400)]
         if nonpay:
             base.append(("nonpayable", "Admission kit and toiletries", 1, 1300))
+        if reg_fee:
+            base.append(("misc", "Registration charges", 1, 500))
         lines = [(c, de, q, r, q * r) for c, de, q, r in base]
         billed = sum(x[4] for x in lines)
         # --- what the payer cut (the ground truth) ---
@@ -108,6 +112,10 @@ def make(n: int = 50, seed: int = 7, tag: str = ""):
             cuts.append((round(excess), f"Room rent above eligibility of {rs(room_limit)} per day", "ROOM_RENT_EXCESS", "preventable"))
             assoc = los * 1200 + 22000 + 30000 + 9000
             cuts.append((round(assoc * (1 - room_limit / room_rate)), "Proportionate deduction on associated charges", "PROPORTIONATE", "preventable"))
+        if reg_fee:
+            cuts.append((500, "Registration charges not payable", "NON_PAYABLE", "preventable"))
+        if ecg_cut:
+            cuts.append((1500, "Pre-operative ECG report not submitted; anaesthesia fitness not established", "DOCUMENT_MISSING", "preventable"))
         if no_report:
             cuts.append((4200, "Investigation report not submitted; diagnostics not payable", "DOCUMENT_MISSING", "preventable"))
         if long_stay:
