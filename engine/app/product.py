@@ -109,11 +109,12 @@ def needs(c, hospital_id: str, case_id: str | None = None) -> list[dict]:
             out.append({"id": f"rule:{r['id']}", "engine": "knowledge", "kind": "approve_rule", "role": "owner",
                         "title": f"Approve or reject a rule learned from {r['rows_90d']} {r['reason_code']} cuts by {r['payer']} (“{r['signature']}”)",
                         "case_id": None, "case_number": None, "patient": None, "due_at": None, "at": r["created_at"]})
-        for b in c.execute("""select b.id, b.txn_date, b.amount, b.narration from bank_transactions b where b.hospital_id=%(h)s and b.import_id is null
-                              and not exists (select 1 from payments p where p.bank_txn_id=b.id and p.status in ('matched','disputed'))""", p).fetchall():
+        for b in c.execute("""select b.id, b.value_date, b.amount, b.narration from bank_credits b
+                              where b.hospital_id=%(h)s and b.status='unmatched' and not coalesce(b.is_sample, false)""", p).fetchall():
             out.append({"id": f"bank:{b['id']}", "engine": "tracking", "kind": "bank_match", "role": "accounts",
-                        "title": f"Match a bank credit of Rs {float(b['amount']):,.0f} ({b['narration'][:60]})", "case_id": None,
-                        "case_number": None, "patient": None, "due_at": None, "at": datetime.combine(b["txn_date"], datetime.min.time(), tzinfo=timezone.utc)})
+                        "title": f"Match a bank credit of Rs {float(b['amount']):,.0f} ({(b['narration'] or '')[:60]})", "case_id": None,
+                        "case_number": None, "patient": None, "due_at": None,
+                        "at": datetime.combine(b["value_date"], datetime.min.time(), tzinfo=timezone.utc) if b["value_date"] else None})
     far = datetime(9999, 1, 1, tzinfo=timezone.utc)
     out.sort(key=lambda x: (x["due_at"] or far, x["at"] or far))
     return out

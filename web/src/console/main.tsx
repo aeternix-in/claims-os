@@ -605,7 +605,12 @@ function Console() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [me, setMe] = useState<any>(null);
   const [err, setErr] = useState('');
-  const [view, setView] = useState<{ imp?: string; tab: string; page?: string }>({ tab: 'claims' });
+  // Deep links from the product UI: #import/<id> opens an import, #payers (or cost, knowledge, models) opens that page.
+  const [view, setView] = useState<{ imp?: string; tab: string; page?: string }>(() => {
+    const h = window.location.hash.replace(/^#/, '');
+    if (h.startsWith('import/')) return { imp: h.slice(7), tab: 'claims' };
+    return ['payers', 'cost', 'knowledge', 'models'].includes(h) ? { tab: 'claims', page: h } : { tab: 'claims' };
+  });
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setSession(data.session));
     const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => setSession(s));

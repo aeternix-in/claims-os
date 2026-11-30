@@ -28,6 +28,10 @@ def test_product_endpoints(tmp_path):
         assert set(d["engines"]) == {"ingestion", "record", "scrubber", "resolution", "tracking", "query", "knowledge"}
         assert {"feed", "statuses", "kpis", "loops", "needs_total"} <= set(d)
         assert c.get("/product/needs", headers=h).status_code == 200
+        for name in ("record", "scrubber", "resolution", "tracking", "audit", "access"):
+            r = c.get(f"/product/screen/{name}", headers=h)
+            assert r.status_code == 200, (name, r.text)
+        assert c.get("/product/screen/nope", headers=h).status_code == 404
         for scope in ("live", "history", "all"):
             r = c.get(f"/product/claims?scope={scope}", headers=h)
             assert r.status_code == 200, r.text
