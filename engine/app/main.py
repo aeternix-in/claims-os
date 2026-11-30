@@ -33,6 +33,7 @@ from .knowledge import router as knowledge_router
 from .tariffs import router as tariffs_router
 from .prompt_eval import router as models_router
 from .inbox import router as inbox_router
+from .whatsapp import router as whatsapp_router
 
 app = FastAPI(title="Aeternix Claims Engine", version="0.1.0")
 from .access_log import AccessLog
@@ -73,6 +74,7 @@ app.include_router(knowledge_router)
 app.include_router(tariffs_router)
 app.include_router(models_router)
 app.include_router(inbox_router)
+app.include_router(whatsapp_router)
 
 
 @app.get("/health")

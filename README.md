@@ -530,8 +530,19 @@ The desk adds an auto-forward rule to it, and points the scanner's scan-to-email
   (`POST /inbox/{id}/link`). A payer's mail body is kept as a document and read as a payer letter (query, settlement,
   rejection) into payer events.
 
-Infrastructure to set up: the VM (Mumbai), DNS for `in.aeternix.in` (MX → the VM, plus SPF/DMARC for the domain),
-a TLS certificate for `mx.in.aeternix.in`, inbound port 25 open.
+Infrastructure: see `docs/VM_SETUP.md` (one VM in India runs the API, worker and mail server; MX and A records for
+`in.aeternix.in`; a Let's Encrypt certificate; inbound 25 and 443). Settings: `engine/.env.example`.
+
+### WhatsApp (go 2)
+
+Meta Cloud API direct, one shared Aeternix number. Webhook `POST /whatsapp/webhook` (signature checked with the app
+secret before anything is read; `GET` answers Meta's verification). Staff numbers are registered per hospital
+(`/senders`, channel `whatsapp`); a number registered with several hospitals starts its message with `#<slug>`.
+Unknown numbers: kept, photos stored unread, listed for operators (`GET /whatsapp/unknown`). Documents go to the claim
+the message replies to, else the one its caption names, else the sender is asked and their next message naming the
+claim (within 30 minutes) links everything they sent. Receipts are free replies inside Meta's 24-hour window.
+Templates (`engine/rules/whatsapp_templates.yaml`) must be approved in WhatsApp Manager with the same name and body;
+sending goes through the run-mode guard (nothing leaves in replay or shadow) and every message keeps Meta's status.
 
 ## Deploy
 - **Web → Netlify:** site from this repo; `web/netlify.toml` sets the build. Add the three `VITE_*` variables.

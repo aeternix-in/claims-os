@@ -1,0 +1,26 @@
+# WhatsApp message templates. Each must be created and approved in Meta's WhatsApp Manager with exactly this name,
+# language, category and body (variables {{1}}, {{2}}... in order) before it can be sent. Keep wording here and in
+# Meta identical; the body here is what we record as sent.
+# Categories: authentication (login codes) and utility (claim updates) are the cheap ones; never marketing.
+templates:
+  aeternix_login_code:
+    category: authentication
+    language: en
+    params: 1
+    otp_button: true          # Meta's copy-code button carries the same code
+    body: "{{1}} is your Aeternix verification code. For your security, do not share this code."
+  claim_card:
+    category: utility
+    language: en
+    params: 4
+    body: "Claim {{1}} ({{2}}): {{3}}. Open the claim card to review: {{4}}"
+  clock_alert:
+    category: utility
+    language: en
+    params: 3
+    body: "Claim {{1}}: {{2}} is due {{3}}. Open Aeternix to act on it."
+  evening_digest:
+    category: utility
+    language: en
+    params: 4
+    body: "Today at {{1}}: {{2}} claims need action, {{3}} are due tomorrow, {{4}} were settled. Open Aeternix for the list."
