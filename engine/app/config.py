@@ -23,7 +23,14 @@ class Settings(BaseSettings):
     model_large: str = "gemini-3.1-pro-preview"
     model_embed: str = "gemini-embedding-001"
     gateway_log_strict: bool = False
-    signoff_required: bool = True                   # filing needs a named sign-off on the exact claim version                # true = a failed model_calls insert raises
+    signoff_required: bool = True
+    app_env: str = "dev"                            # production: the gateway refuses to start with a non-India model endpoint
+    vertex_project: str | None = None               # MODEL_PROVIDER=vertex: Gemini on Vertex AI in India
+    vertex_location: str = "asia-south1"            # Mumbai
+    model_fallback_provider: str | None = None      # used after 5 consecutive failures of the main provider
+    model_prices_inr: str = "{}"                    # {"model": [input ₹/1M tokens, output ₹/1M tokens]}, from the provider's price list
+    prompt_versions: str = "{}"                     # {"purpose": "v2"}; default is the highest version file
+    ai_cache: bool = True                           # reuse a response for an identical request (never with the fake provider)                   # filing needs a named sign-off on the exact claim version                # true = a failed model_calls insert raises
 
 
 @lru_cache

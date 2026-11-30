@@ -83,7 +83,7 @@ class MergedField:
 
     @property
     def needs_review(self) -> bool:
-        return self.confidence < REVIEW_THRESHOLD
+        return bool(self.flags) or self.confidence < threshold(self.name)
 
 
 # ---------------------------------------------------------------- normalise + validate
@@ -156,10 +156,17 @@ def same(name: str, a: str, b: str) -> bool:
 
 
 # ---------------------------------------------------------------- images for scans
+def _redacted(img: gw.Image) -> gw.Image:
+    """Aadhaar digits blacked out before a page image leaves the engine (spec 18)."""
+    from .privacy import redact_aadhaar_image
+    out, n = redact_aadhaar_image(img.data, img.mime)
+    return gw.Image("image/png", out) if n > 0 else img
+
+
 def page_images(data: bytes, mime: str, result: ReadResult) -> list[gw.Image]:
     """Images are sent only where text is thin (scans, photos); digital PDFs go as text."""
     if mime.startswith("image/"):
-        return [gw.Image(mime if mime != "image/jpg" else "image/jpeg", data)]
+        return [_redacted(gw.Image(mime if mime != "image/jpg" else "image/jpeg", data))]
     if mime != "application/pdf" or result.method == "pdf-text":
         return []
     out: list[gw.Image] = []
@@ -171,10 +178,16 @@ def page_images(data: bytes, mime: str, result: ReadResult) -> list[gw.Image]:
                            check=True, capture_output=True, timeout=120)
             for f in sorted(os.listdir(td)):
                 if f.endswith(".png"):
-                    out.append(gw.Image("image/png", open(os.path.join(td, f), "rb").read()))
+                    out.append(_redacted(gw.Image("image/png", open(os.path.join(td, f), "rb").read())))
     except Exception:
         return []
     return out
+
+
+def reread_prompt(result: ReadResult, names: list[str], with_images: bool) -> str:
+    wanted = "\n".join(f"- {k}: {AI_FIELDS[k]}" for k in names)
+    return (f"Read ONLY these fields again, carefully, character by character:\n{wanted}\n\n"
+            + ai_prompt(result, with_images).split("\n\n", 2)[-1])
 
 
 def ai_prompt(result: ReadResult, with_images: bool) -> str:
@@ -188,56 +201,120 @@ def ai_prompt(result: ReadResult, with_images: bool) -> str:
     return "\n\n".join(parts)
 
 
-# ---------------------------------------------------------------- merge
-def regex_confidence(method: str) -> float:
-    return 0.9 if method in ("pdf-text", "text") else 0.72   # OCR'd text makes the pattern match less reliable
+# ---------------------------------------------------------------- merge (spec section 7)
+# Confidence is computed by code from the checks a value passed, never taken from the model:
+#   1.0  read from a PDF text layer and passing its checks
+#   0.95 two independent reads agree (text layer / OCR / model / tier-2 re-read) and checks pass
+#   0.8  one read (model or OCR) that passes format checks and, for a model read, whose quote is on the page
+#   0.5  any check failed (format, quote not on the page, readers disagree)
+# Amounts and IDs must be read twice: they need 0.95 to skip review; everything else needs 0.8.
+TWO_READ_FIELDS = {"total_amount", "policy_number", "member_id", "uhid", "icd10"}
+QUOTE_MIN = 0.9
 
 
-def merge(result: ReadResult, ai_fields: list[dict]) -> list[MergedField]:
+def threshold(name: str) -> float:
+    return 0.95 if name in TWO_READ_FIELDS else REVIEW_THRESHOLD
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s./:-]", " ", (s or "").lower())).strip()
+
+
+def quote_on_page(quote: str, page_text: str) -> float:
+    """Fuzzy containment of the model's quote in the page text, 0..1 (spec: >= 0.9)."""
+    from difflib import SequenceMatcher
+    q, t = _norm(quote), _norm(page_text)
+    if not q or not t:
+        return 0.0
+    if q in t:
+        return 1.0
+    n, best = len(q), 0.0
+    step = max(1, n // 4)
+    for start in range(0, max(1, len(t) - n + 1), step):
+        r = SequenceMatcher(None, q, t[start:start + n + n // 5]).ratio()
+        if r > best:
+            best = r
+            if best >= 0.99:
+                break
+    return best
+
+
+def _regex_reader(method: str) -> str:
+    return "text_layer" if method in ("pdf-text", "text") else "ocr"
+
+
+def score(name: str, reads: list[dict], value: str, quote_ok: bool | None) -> tuple[float, list[str]]:
+    """reads: [{reader, value}] for this field. Returns (confidence, flags) by the formula above."""
+    flags = list(problems(name, value))
+    agree = [r for r in reads if same(name, r["value"], value)]
+    if len(agree) < len(reads):
+        flags.append("readers_disagree")
+    if quote_ok is False:
+        flags.append("quote_not_on_page")
+    if flags:
+        return 0.5, flags
+    readers = {r["reader"] for r in agree}
+    if len(agree) >= 2:
+        return (1.0 if "text_layer" in readers else 0.95), []
+    if readers == {"text_layer"}:
+        return 1.0, []
+    return 0.8, []
+
+
+def merge(result: ReadResult, ai_fields: list[dict], reread: dict[str, dict] | None = None) -> list[MergedField]:
     rx = {f.name: f for f in result.fields}
     ai: dict[str, dict] = {}
-    for f in ai_fields:                                  # keep the AI's most confident reading per field
+    for f in ai_fields:                                  # one AI reading per field (model's own score only breaks ties)
         n = f.get("name")
         if n in AI_FIELDS and str(f.get("value", "")).strip() and (n not in ai or f.get("confidence", 0) > ai[n].get("confidence", 0)):
             ai[n] = f
+    reread = reread or {}
+    rx_reader = _regex_reader(result.method)
 
     out: list[MergedField] = []
-    for name in list(dict.fromkeys([*rx, *ai])):
-        r, a = rx.get(name), ai.get(name)
-        sources, flags = [], []
+    for name in list(dict.fromkeys([*rx, *ai, *reread])):
+        r, a, t2 = rx.get(name), ai.get(name), reread.get(name)
+        reads, sources = [], []
         if r:
-            sources.append({"method": r.method, "value": r.value, "confidence": regex_confidence(result.method)})
+            reads.append({"reader": rx_reader, "value": r.value})
+            sources.append({"reader": rx_reader, "method": r.method, "value": r.value})
+        quote_ok = None
+        page = r.page if r else 1
         if a:
-            ac = max(0.0, min(1.0, float(a.get("confidence") or 0)))
-            sources.append({"method": READER_VERSION, "value": str(a["value"]), "confidence": ac})
-
-        if a and r:
-            if same(name, a["value"], r.value):
-                conf = min(0.99, max(ac, regex_confidence(result.method)) + 0.05)
-                value, method = normalise(name, str(a["value"])), f"{READER_VERSION}+{r.method}"
-            else:
-                flags.append("readers_disagree")
-                conf = min(ac, 0.6)
-                value, method = normalise(name, str(a["value"])), READER_VERSION
+            page = max(1, min(int(a.get("page") or page), max(1, len(result.pages))))
+            qr = quote_on_page(str(a.get("quote", "")), result.pages[page - 1] if result.pages else "")
+            quote_ok = qr >= QUOTE_MIN
+            reads.append({"reader": "llm_t1", "value": str(a["value"])})
+            sources.append({"reader": "llm_t1", "method": READER_VERSION, "value": str(a["value"]),
+                            "model_confidence": a.get("confidence"), "quote_match": round(qr, 3)})
+        if t2:
+            reads.append({"reader": "llm_t2", "value": str(t2["value"])})
+            sources.append({"reader": "llm_t2", "method": READER_VERSION + "+reread", "value": str(t2["value"]),
+                            "model_confidence": t2.get("confidence")})
+        # which value: a text layer wins; then the tier-2 re-read; then the tier-1 model; then OCR regex
+        if r and rx_reader == "text_layer":
+            value = normalise(name, r.value)
+        elif t2:
+            value = normalise(name, str(t2["value"]))
         elif a:
-            conf, value, method = ac, normalise(name, str(a["value"])), READER_VERSION
+            value = normalise(name, str(a["value"]))
         else:
-            conf, value, method = regex_confidence(result.method), normalise(name, r.value), r.method
-
-        bad = problems(name, value)
-        if bad:
-            flags += bad
-            conf = min(conf, 0.5)
-        page = int((a or {}).get("page") or (r.page if r else 1))
-        page = max(1, min(page, max(1, len(result.pages))))
+            value = normalise(name, r.value)
+        if t2 and a and same(name, a["value"], t2["value"]):
+            quote_ok = True          # a tier-2 re-read agreeing with tier 1 is the second, independent read (spec 7.5)
+        conf, flags = score(name, reads, value, quote_ok)
+        agreeing = sorted({x["reader"] for x in reads if same(name, x["value"], value)})
         out.append(MergedField(
-            name=name, value=value, page=page, confidence=round(conf, 3),
+            name=name, value=value, page=page, confidence=conf,
             quote=(a or {}).get("quote") or (r.snippet if r else None),
-            start=r.start if r and (not a or same(name, a["value"], r.value)) else None,
-            end=r.end if r and (not a or same(name, a["value"], r.value)) else None,
+            start=r.start if r and same(name, r.value, value) else None,
+            end=r.end if r and same(name, r.value, value) else None,
             snippet=r.snippet if r else (a or {}).get("quote"),
-            method=method, sources=sources, flags=flags))
+            method="+".join(agreeing) or rx_reader, sources=sources, flags=flags))
     return out
+
+
+REREAD_SCHEMA = {"type": "object", "properties": {"fields": SCHEMA["properties"]["fields"]}, "required": ["fields"]}
 
 
 def read_fields(result: ReadResult, data: bytes, mime: str, *, hospital_id: str | None = None,
@@ -249,10 +326,23 @@ def read_fields(result: ReadResult, data: bytes, mime: str, *, hospital_id: str 
         return merge(result, []), "skipped: nothing to read", None
     try:
         res = gw.call("extract_fields", ai_prompt(result, bool(images)), images=images, schema=SCHEMA,
-                      system=SYSTEM, hospital_id=hospital_id, case_id=case_id, actor_id=actor_id)
+                      hospital_id=hospital_id, case_id=case_id, actor_id=actor_id)
         data_ = res.data or {}
         fields = data_.get("fields") or []
         dt = data_.get("doc_type") if data_.get("doc_type") in DOC_TYPES else None
-        return merge(result, fields), "ok" if fields or dt else "ok: nothing found", dt
+        merged = merge(result, fields)
+        # Escalate (spec 7.6): fields below their threshold are re-read once by tier 2 at high resolution
+        weak = [m.name for m in merged if m.needs_review and m.name in AI_FIELDS]
+        if weak:
+            try:
+                rr = gw.call("extract_reread", reread_prompt(result, weak, bool(images)), images=images,
+                             schema=REREAD_SCHEMA, hospital_id=hospital_id, case_id=case_id, actor_id=actor_id)
+                again = {f["name"]: f for f in (rr.data or {}).get("fields") or []
+                         if f.get("name") in weak and str(f.get("value", "")).strip()}
+                if again:
+                    merged = merge(result, fields, again)
+            except gw.GatewayError:
+                pass                       # the fields stay in review; a person decides
+        return merged, "ok" if fields or dt else "ok: nothing found", dt
     except gw.GatewayError as e:
         return merge(result, []), f"error: {e.code}", None

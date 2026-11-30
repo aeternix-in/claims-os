@@ -266,6 +266,8 @@ async def send(case_id: str, workflow: str, body: SendIn = SendIn(), user: User 
         raise HTTPException(403, "Only the desk sends to NHCX")
     with tx() as c:
         ch = _channel(c, case_id, user)
+        from .run_mode import guard
+        guard(c, hospital_id=user.hospital_id, case_id=case_id, channel="nhcx", kind=f"filing:{workflow}")  # shadow/replay never send
         if not ch["nhcx_participant_code"]:
             raise HTTPException(409, {"code": "payer_not_on_nhcx", "message": "This payer has no NHCX participant code (Payers)"})
         case, problems = build_claim_case(c, case_id, user.hospital_id, workflow)

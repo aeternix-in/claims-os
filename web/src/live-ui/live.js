@@ -233,6 +233,10 @@ export function makeLive(ui) {
       fields: (caseId) => call(`/cases/${caseId}/documents`),
       confirmField: (fieldId, value) => call(`/fields/${fieldId}/confirm`, { method: "POST", body: JSON.stringify(value == null ? {} : { value }) }),
       versions: (caseId) => call(`/cases/${caseId}/versions`),
+      recordFix: (caseId, ruleId, before, after) =>
+        call(`/cases/${caseId}/fixes`, { method: "POST", body: JSON.stringify({ rule_id: ruleId, before, after }) }),
+      flags: (caseId) => call(`/cases/${caseId}/flags`),
+      tasks: (role) => call(`/tasks${role ? `?role=${role}` : ""}`),
     },
 
     async signOut() {

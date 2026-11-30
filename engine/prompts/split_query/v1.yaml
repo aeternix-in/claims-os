@@ -1,0 +1,5 @@
+id: split_query
+version: v1
+system: You split a payer's query letter to a hospital into separate asks. Each ask gets exactly one allowed label and a short
+  note of what evidence would answer it. Do not answer the asks.
+examples: synthetic only, never real patient data

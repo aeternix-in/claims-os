@@ -155,4 +155,7 @@ def read_document(data: bytes, mime: str, ocr: bool = True) -> ReadResult:
 
     page_types = [classify(p)[0] for p in pages]
     doc_type, scores = classify("\n".join(pages))
+    # Aadhaar never stored as text: mask to the last 4 digits before anything else sees the pages
+    from .privacy import mask_aadhaar
+    pages = [mask_aadhaar(p, id_proof=(pt == "id_proof" or doc_type == "id_proof"))[0] for p, pt in zip(pages, page_types)]
     return ReadResult(pages, method, doc_type, scores, page_types, extract_fields(pages))

@@ -35415,6 +35415,7 @@ function LiveFlag({ r, stage, caseId, claimId, onDone }) {
           r.level !== "green" && !r.cleared && s.jsxs("div", {
             className: "mt-0.5 flex flex-wrap gap-x-3 text-xs text-ink-3",
             children: [
+              r.severity && s.jsx("span", { className: r.severity === "block" || r.severity === "high" ? "font-medium text-ink-2" : "", children: { block: "Blocks filing", high: "High", medium: "Medium", low: "Low" }[r.severity] }),
               r.family && s.jsx("span", { children: r.family }),
               r.rupees_at_risk ? s.jsxs("span", { className: "text-crit", children: [C(r.rupees_at_risk), " at stake"] }) : null,
               r.query_likelihood != null && s.jsx("span", { title: "Draft estimate until this payer's own outcomes replace it", children: `${Q(r.query_likelihood)} chance of a ${r.effect}` }),
@@ -35429,7 +35430,11 @@ function LiveFlag({ r, stage, caseId, claimId, onDone }) {
           (canFix || (canClear && !open)) && s.jsxs("div", {
             className: "mt-2 flex flex-wrap gap-2",
             children: [
-              canFix && s.jsx(D, { size: "sm", variant: "primary", disabled: busy, onClick: () => act(() => de(claimId, (n) => fix.apply(n))), children: busy ? "Fixing…" : fix.label }),
+              canFix && s.jsx(D, { size: "sm", variant: "primary", disabled: busy, onClick: () => act(() => {
+                let before = null, after = null;
+                de(claimId, (n) => { before = JSON.parse(JSON.stringify(n.bill)); fix.apply(n); after = JSON.parse(JSON.stringify(n.bill)); });
+                return LIVE.engine.settle().then(() => LIVE.engine.recordFix(caseId, r.rule_id, before, after));
+              }), children: busy ? "Fixing…" : fix.label }),
               canClear && !open && s.jsx(D, { size: "sm", variant: "ghost", onClick: () => setOpen(!0), children: "Clear with a note" }),
             ],
           }),
@@ -35488,9 +35493,9 @@ function LivePreflight({ c: e }) {
   if (st.loading) return s.jsx(O, { title: "Pre-flight", children: s.jsx("p", { className: "p-4 text-sm text-ink-3", children: "Checking the claim the way the payer will…" }) });
   if (st.error) return s.jsx(O, { title: "Pre-flight", children: s.jsxs("div", { className: "p-4 text-sm text-crit", children: [st.error, " ", s.jsx(D, { size: "sm", variant: "ghost", onClick: load, children: "Try again" })] }) });
   const { plan: p, defence: d, docs, caseId } = st, sm = p.summary, stage = p.stage, role = LIVE.me.role;
-  const flags = sm.results.filter((r) => r.level !== "green");
+  const flags = sm.results.filter((r) => r.level !== "green" && !r.hidden); /* noise budget: at most 3 low flags shown */
   const passed = sm.results.filter((r) => r.level === "green");
-  const toCheck = (docs.fields || []).filter((f) => !f.confirmed && (LIVE_KEY_FIELDS.includes(f.name) || (f.confidence != null && f.confidence < 0.8) || f.flags?.length));
+  const toCheck = (docs.fields || []).filter((f) => !f.confirmed && (LIVE_KEY_FIELDS.includes(f.name) || f.needs_review || (f.needs_review == null && f.confidence != null && f.confidence < 0.8) || f.flags?.length));
   const needsReason = !sm.blocked && !sm.is_green;
   const canSign = ["desk", "admin", "owner"].includes(role);
   const run = (key, fn) => { setBusy(key); setErr(""); fn().then(load).catch((x) => setErr(x.message)).finally(() => setBusy("")); };
@@ -35523,7 +35528,7 @@ function LivePreflight({ c: e }) {
       }),
       toCheck.length > 0 && s.jsx(O, {
         title: "Values read from documents to check",
-        sub: "Below 80% confidence, failing a check, or a key field not yet confirmed. Check each against its page.",
+        sub: "Read once where two reads are needed, failing a check, or a key field not yet confirmed. Check each against its page.",
         bodyClass: "p-0",
         children: s.jsx("ul", { className: "divide-y divide-line", children: toCheck.map((f) => s.jsx(LiveReadValue, { f, onDone: load }, f.id)) }),
       }),

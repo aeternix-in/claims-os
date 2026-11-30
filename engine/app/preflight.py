@@ -83,6 +83,7 @@ def enrich(summary: dict, audit: dict | None, payer_rules: dict | None) -> dict:
             continue
         p, effect = prior(r["rule_id"])
         r["query_likelihood"] = p
+        r["severity"] = severity(r["level"], p)
         r["effect"] = effect
         r["route"] = route(r)
         key = MONEY.get(r["rule_id"])
@@ -92,7 +93,9 @@ def enrich(summary: dict, audit: dict | None, payer_rules: dict | None) -> dict:
         if r["rupees_at_risk"] and not r.get("cleared"):
             at_stake += r["rupees_at_risk"]
     risk = round(1 - keep_going, 3)
+    hidden = noise_budget(summary["results"])
     summary.update({
+        "hidden_low": hidden,
         "query_risk": risk, "query_risk_threshold": threshold, "rupees_at_risk": round(at_stake),
         "expected_payable": round(float(audit["expected_payable"])) if audit and audit.get("expected_payable") is not None else None,
         "is_green": not summary["blocked"] and risk <= threshold,     # summary["green"] is the count of green checks
@@ -100,6 +103,24 @@ def enrich(summary: dict, audit: dict | None, payer_rules: dict | None) -> dict:
         "families": _families(summary["results"]),
     })
     return summary
+
+
+LOW_SHOWN = 3      # spec 9: at most 3 low flags shown to the desk; the rest stay in the log for scoring
+
+
+def severity(level: str, likelihood: float) -> str:
+    """block = will be rejected or returned; high = likely deduction or query; medium = possible; low = hygiene."""
+    if level == "red":
+        return "block"
+    return "high" if likelihood >= 0.7 else "medium" if likelihood >= 0.4 else "low"
+
+
+def noise_budget(results: list[dict]) -> int:
+    lows = sorted([r for r in results if r.get("severity") == "low" and not r.get("cleared")],
+                  key=lambda r: -(r.get("query_likelihood") or 0))
+    for r in lows[LOW_SHOWN:]:
+        r["hidden"] = True
+    return max(0, len(lows) - LOW_SHOWN)
 
 
 def _families(results: list[dict]) -> list[dict]:

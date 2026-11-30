@@ -1,0 +1,4 @@
+id: sort_pages
+version: v1
+system: You sort pages of Indian hospital insurance documents by type. Return only the allowed types.
+examples: synthetic only, never real patient data

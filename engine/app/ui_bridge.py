@@ -20,6 +20,7 @@ from decimal import Decimal
 from psycopg.types.json import Jsonb
 
 from . import versions
+from .privacy import scrub_error
 
 log = logging.getLogger("aeternix.bridge")
 
@@ -182,11 +183,12 @@ def _files(c, hospital_id: str, case_id: str, ui_claim_id: str, doc: dict) -> in
                       (d["id"], hospital_id, i, t, dtype))
         for fl in f["fields"] or []:
             c.execute("""insert into extracted_fields (hospital_id, case_id, document_id, name, value, original_value, page,
-                         start_pos, end_pos, snippet, method, confidence, quote, sources, flags)
-                         values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                         start_pos, end_pos, snippet, method, confidence, quote, sources, flags, needs_review, reader)
+                         values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                       (hospital_id, case_id, d["id"], fl.get("name"), fl.get("value"), fl.get("value"), fl.get("page") or 1,
                        fl.get("start"), fl.get("end"), fl.get("snippet"), fl.get("method") or "regex", fl.get("confidence"),
-                       fl.get("quote"), Jsonb(fl.get("sources") or []), Jsonb(fl.get("flags") or [])))
+                       fl.get("quote"), Jsonb(fl.get("sources") or []), Jsonb(fl.get("flags") or []),
+                       fl.get("needs_review"), fl.get("method")))
         n += 1
     return n
 
@@ -227,6 +229,8 @@ def sync_claim(c, *, hospital_id: str, ui_claim_id: str, actor_id: str | None = 
                          values (%s,%s,'ui_stage',%s,%s,%s,%s,%s)""",
                       (hospital_id, case_id, case["stage"], stage, actor_id, actor_role, Jsonb({"ui_version": row["version"]})))
     else:
+        from .run_mode import default_mode
+        vals["run_mode"] = default_mode(c, hospital_id)
         cols = ", ".join(["hospital_id", "ui_claim_id", *vals])
         ph = ", ".join(["%(hospital_id)s", "%(ui_claim_id)s", *[f"%({k})s" for k in vals]])
         case_id = c.execute(f"insert into cases ({cols}) values ({ph}) returning id",
@@ -253,7 +257,7 @@ def sync_claim_safely(c, **kw) -> dict | None:
     except Exception as e:                        # noqa: BLE001 - recorded, not swallowed silently
         log.exception("bridge failed for %s", kw.get("ui_claim_id"))
         c.execute("update ui_claims set bridge_error=%s where hospital_id=%s and id=%s",
-                  (f"{type(e).__name__}: {e}"[:500], kw.get("hospital_id"), kw.get("ui_claim_id")))
+                  (scrub_error(e), kw.get("hospital_id"), kw.get("ui_claim_id")))
         return None
 
 
@@ -295,6 +299,9 @@ def filing_gate(c, hospital_id: str, ui_claim_id: str, old_stage: str | None, ne
     case_id = case_for(c, hospital_id, ui_claim_id)
     if not case_id:
         return                                   # not bridged yet (bridge error): the save proceeds, the error is visible
+    from .run_mode import needs_signoff
+    if not needs_signoff(c, case_id):
+        return                                   # shadow / replay: the desk files on its own; nothing is signed off
     stage = FILING_STAGE[ev]
     so = latest_signoff(c, case_id, stage)
     now = c.execute("select version, hash from claim_versions where case_id=%s order by version desc limit 1", (case_id,)).fetchone()
@@ -321,6 +328,10 @@ def can_file(claim_id: str, stage: str, user: User = Depends(current_user)):
         now = c.execute("select version, hash from claim_versions where case_id=%s order by version desc limit 1", (cid,)).fetchone()
     if not get_settings().signoff_required:
         return {"ok": True, "case_id": cid}
+    from .run_mode import needs_signoff
+    with tx() as c:
+        if not needs_signoff(c, cid):
+            return {"ok": True, "case_id": cid, "run_mode": "shadow or replay: no sign-off"}
     if not so:
         return {"ok": False, "case_id": cid, "code": "signoff_missing",
                 "message": "Sign off this claim on its Pre-flight tab before it is sent to the payer"}

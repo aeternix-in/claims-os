@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 import jwt
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .config import get_settings
@@ -45,15 +45,17 @@ def _decode(token: str) -> dict:
     return jwt.decode(token, key, algorithms=[alg], **opts)
 
 
-def current_user(cred: HTTPAuthorizationCredentials = Depends(bearer)) -> User:
+def current_user(request: Request, cred: HTTPAuthorizationCredentials = Depends(bearer)) -> User:
     try:
         claims = _decode(cred.credentials)
     except jwt.PyJWTError as e:
-        print(f"auth: rejected token: {e}", flush=True)  # shows in the host's logs (Render → Logs)
+        print(f"auth: rejected token: {type(e).__name__}", flush=True)  # shows in the host's logs (Render → Logs)
         raise HTTPException(401, f"Invalid token: {e}")
     with pool().connection() as c:
         row = c.execute("select hospital_id, role, full_name from profiles where user_id = %s",
                         (claims["sub"],)).fetchone()
     if not row:
         raise HTTPException(403, "No profile: ask an admin to add you to a hospital")
-    return User(claims["sub"], str(row["hospital_id"]), row["role"], row["full_name"])
+    user = User(claims["sub"], str(row["hospital_id"]), row["role"], row["full_name"])
+    request.state.user = user          # read by the access-log middleware after the response
+    return user

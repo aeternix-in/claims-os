@@ -112,7 +112,7 @@ def run(case_id: str, user: User) -> dict:
         raise HTTPException(422, {"code": "no_documents", "message": "Upload the clinical documents first"})
     status, error, answers, model = "error", None, [], gw.model_for(gw.PURPOSES["clinical_defence"].tier)
     try:
-        res = gw.call("clinical_defence", prompt(case, docs, fields), schema=SCHEMA, system=SYSTEM,
+        res = gw.call("clinical_defence", prompt(case, docs, fields), schema=SCHEMA,
                       hospital_id=user.hospital_id, case_id=case_id, actor_id=user.id)
         answers = verify((res.data or {}).get("answers") or [], docs)
         status, model = overall(answers), res.model

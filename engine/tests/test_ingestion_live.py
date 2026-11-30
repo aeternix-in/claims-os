@@ -46,7 +46,9 @@ def test_upload_reads_with_confidence_and_fills_the_verify_queue(tmp_path):
     assert j["ai_status"] == "ok"
     f = {x["name"]: x for x in j["fields"]}
     assert not f["patient_name"]["needs_review"]
-    assert f["age"]["needs_review"] and f["admission_date"]["needs_review"] and "invalid_date" in f["admission_date"]["flags"]
+    # the model read an impossible date; the text layer read the real one: the text layer's value stands,
+    # and the disagreement sends it to a person
+    assert f["age"]["needs_review"] and f["admission_date"]["needs_review"] and "readers_disagree" in f["admission_date"]["flags"]
 
     q = c.get("/verify-queue", headers=H("desk@demo.in")).json()
     mine = {i["name"] for i in q["items"] if i["case_id"] == cid}

@@ -78,10 +78,10 @@ async def upload(case_id: str, file: UploadFile = File(...), doc_type: str | Non
                       (doc["id"], user.hospital_id, i, text, pt))
         for f in fields:
             c.execute("""insert into extracted_fields (hospital_id, case_id, document_id, name, value, original_value, page,
-                         start_pos, end_pos, snippet, method, confidence, quote, sources, flags)
-                         values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                         start_pos, end_pos, snippet, method, confidence, quote, sources, flags, needs_review, reader)
+                         values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                       (user.hospital_id, case_id, doc["id"], f.name, f.value, f.value, f.page, f.start, f.end, f.snippet,
-                       f.method, f.confidence, f.quote, Jsonb(f.sources), Jsonb(f.flags)))
+                       f.method, f.confidence, f.quote, Jsonb(f.sources), Jsonb(f.flags), f.needs_review, f.method))
         review = sum(f.needs_review for f in fields)
         _event(c, user, case, "document_added", {"document_id": str(doc["id"]), "doc_type": final_type, "sha256": digest,
                                                  "fields": len(fields), "to_verify": review, "ai": ai_status})
@@ -162,7 +162,7 @@ def verify_queue(limit: int = 100, user: User = Depends(current_user)):
                             from extracted_fields f join documents d on d.id = f.document_id
                             join cases c on c.id = f.case_id join patients p on p.id = c.patient_id
                             where f.hospital_id=%s and not f.confirmed
-                              and (f.confidence < %s or jsonb_array_length(f.flags) > 0)
+                              and coalesce(f.needs_review, f.confidence < %s or jsonb_array_length(f.flags) > 0)
                               and c.stage not in ('closed', 'paid', 'rejected', 'denied')
                             order by c.admitted_at, f.confidence nulls first limit %s""",
                          (user.hospital_id, reader.REVIEW_THRESHOLD, min(limit, 500))).fetchall()
@@ -177,10 +177,10 @@ def ingestion_stats(user: User = Depends(current_user)):
                          count(*) filter (where ai_status like 'error%%') as ai_failed
                          from documents where hospital_id=%s""", (user.hospital_id,)).fetchone()
         f = c.execute("""select count(*) as fields,
-                         count(*) filter (where confidence < %s or jsonb_array_length(flags) > 0) as sent_to_verify,
-                         count(*) filter (where not confirmed and (confidence < %s or jsonb_array_length(flags) > 0)) as waiting,
+                         count(*) filter (where coalesce(needs_review, confidence < %s or jsonb_array_length(flags) > 0)) as sent_to_verify,
+                         count(*) filter (where not confirmed and coalesce(needs_review, confidence < %s or jsonb_array_length(flags) > 0)) as waiting,
                          count(*) filter (where confirmed and value <> original_value) as corrected,
-                         count(*) filter (where confirmed and value <> original_value and confidence >= %s) as wrong_but_confident,
+                         count(*) filter (where confirmed and value <> original_value and not coalesce(needs_review, confidence < %s)) as wrong_but_confident,
                          count(*) filter (where flags ? 'readers_disagree') as readers_disagree
                          from extracted_fields where hospital_id=%s""",
                       (reader.REVIEW_THRESHOLD,) * 3 + (user.hospital_id,)).fetchone()

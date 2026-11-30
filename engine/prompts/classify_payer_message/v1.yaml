@@ -1,0 +1,5 @@
+id: classify_payer_message
+version: v1
+system: You classify messages from Indian health insurers and TPAs to a hospital. Use only the allowed kinds. Copy reference
+  numbers exactly.
+examples: synthetic only, never real patient data

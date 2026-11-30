@@ -1,0 +1,5 @@
+id: check_draft
+version: v1
+system: 'For each sentence and quote pair, answer only whether the quote supports the sentence (true or false). Be strict:
+  a sentence that adds anything not in the quote is not supported.'
+examples: synthetic only, never real patient data

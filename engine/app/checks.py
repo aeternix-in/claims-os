@@ -55,6 +55,8 @@ def run(c, case_id: str, user: User, stage: str, trigger: str = "manual") -> dic
             r.pop(k, None)
     c.execute("insert into check_runs (hospital_id, case_id, stage, status, summary, run_by, trigger) values (%s,%s,%s,%s,%s,%s,%s)",
               (user.hospital_id, case_id, stage, summary["status"], Jsonb(summary, dumps=_dumps), user.id, trigger))
+    from . import flags
+    summary["flag_changes"] = flags.sync(c, hospital_id=user.hospital_id, case_id=case_id, stage=stage, summary=summary)
     return summary
 
 

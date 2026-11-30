@@ -22,8 +22,16 @@ from .versions import router as versions_router
 from .clinical_defence import router as defence_router
 from .resolution import router as resolution_router
 from .ui_bridge import router as bridge_router
+from .run_mode import router as run_mode_router
+from .flags import router as flags_router
 
 app = FastAPI(title="Aeternix Claims Engine", version="0.1.0")
+from .access_log import AccessLog
+from .privacy import install_log_filter
+install_log_filter()              # logs carry ids, never names, numbers or page text
+from . import gateway as _gw
+_gw.check_region()                # production refuses to start with a model endpoint outside India
+app.add_middleware(AccessLog)
 app.add_middleware(CORSMiddleware,
                    allow_origins=[o.strip() for o in get_settings().cors_origins.split(",")],
                    allow_methods=["*"], allow_headers=["*"])
@@ -45,6 +53,8 @@ app.include_router(versions_router)
 app.include_router(defence_router)
 app.include_router(resolution_router)
 app.include_router(bridge_router)
+app.include_router(run_mode_router)
+app.include_router(flags_router)
 
 
 @app.get("/health")

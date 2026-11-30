@@ -89,3 +89,32 @@ def test_plan_routes_items():
     p = rs.plan(s)
     assert [x["rule_id"] for x in p["fixable"]] == ["bill.nonpayable"]
     assert [x["rule_id"] for x in p["doctor"]] == ["clinical.usg"] and [x["rule_id"] for x in p["desk"]] == ["doc.x"]
+
+
+import pytest  # noqa: E402
+from fastapi import HTTPException  # noqa: E402
+
+PROTECTED = ["cases.provisional_dx", "cases.icd10", "cases.procedure_id", "cases.admitted_at", "cases.discharged_at",
+             "clinical.diagnoses", "diagnoses.text", "procedures.code", "encounter.doa", "encounter.dod", "notes.text",
+             "extracted_fields.diagnosis", "cases.treating_doctor"]
+
+
+@pytest.mark.parametrize("path", PROTECTED)
+def test_a_forced_change_to_a_clinical_path_fails(path):
+    """Spec acceptance test (gate 1): a forced edit of any protected clinical path by Resolution fails."""
+    with pytest.raises(HTTPException) as e:
+        rs.guard_paths((path,))
+    assert e.value.detail["code"] == "clinical_fact"
+
+
+def test_allowed_paths_pass():
+    for fx in rs.CATALOGUE.values():
+        rs.guard_paths(fx.touches)
+
+
+def test_severity_and_noise_budget():
+    assert pf.severity("red", 0.1) == "block" and pf.severity("amber", 0.8) == "high"
+    assert pf.severity("amber", 0.5) == "medium" and pf.severity("amber", 0.2) == "low"
+    res = [{"rule_id": f"x.{i}", "level": "amber", "severity": "low", "query_likelihood": i / 10} for i in range(5)]
+    assert pf.noise_budget(res) == 2
+    assert {r["rule_id"] for r in res if r.get("hidden")} == {"x.1", "x.0"}       # the least likely are hidden

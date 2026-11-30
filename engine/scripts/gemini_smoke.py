@@ -13,6 +13,8 @@ os.environ["MODEL_PROVIDER"] = "gemini"
 from app import gateway as gw
 
 gw._log = lambda row: None   # no database needed for the smoke test
+gw._cache_get = lambda key: None
+gw._cache_put = lambda *a: None
 SCHEMA = {"type": "object", "properties": {
     "kind": {"type": "string", "enum": ["query", "approval", "denial", "settlement", "other"]},
     "asks": {"type": "array", "items": {"type": "string"}}}, "required": ["kind", "asks"]}
