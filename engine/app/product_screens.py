@@ -126,7 +126,7 @@ def access(c, h):
                          from profiles p left join auth.users u on u.id=p.user_id where p.hospital_id=%s order by p.role, p.full_name""", h)
     staff = _rows(c, """select g.user_id, g.created_at, s.full_name from staff_grants g left join aeternix_staff s on s.user_id=g.user_id
                         where g.hospital_id=%s""", h)
-    senders = _rows(c, "select channel, address, kind, name, role, active from registered_senders where hospital_id=%s order by kind, name", h)
+    senders = _rows(c, "select id, channel, address, kind, name, role, active from registered_senders where hospital_id=%s order by kind, name", h)
     denied = c.execute("select count(*) n from access_log where hospital_id=%s and status in (401,403)", (h,)).fetchone()["n"]
     return {"people": people, "staff_grants": staff, "senders": senders, "denied": denied,
             "roles": [{"role": k, "can": v, "n": sum(1 for p in people if p["role"] == k)} for k, v in ROLE_CAN.items()]}

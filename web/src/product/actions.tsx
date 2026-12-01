@@ -364,3 +364,36 @@ export function FieldActions({ f, done }: { f: any; done: () => void }) {
     <Btn sm disabled={b.busy} title={b.err} onClick={() => { const x = window.prompt(`Correct value for ${f.name.replace(/_/g, ' ')}`, f.value); if (x != null) b.run(async () => { await post(`/fields/${f.id}/confirm`, { value: x }); done(); }); }}>Change</Btn>
     {b.err && <span className="xs bad">{b.err}</span>}</div>;
 }
+
+// ------------------------------------------------------------------ registered senders (mail and WhatsApp)
+export function Senders({ senders, reload }: { senders: any[]; reload: () => void }) {
+  const { me } = useApp();
+  const owner = ['owner', 'admin'].includes(me.role);
+  const ch = useLoad<any>(() => call('/channels'), [], 0);
+  const [adding, setAdding] = useState(false);
+  const [f, setF] = useState<any>({ channel: 'email', address: '', kind: 'staff', name: '', user_email: '', require_dkim: true, receives_digest: false });
+  const b = useBusy();
+  const add = () => b.run(async () => { await post('/senders', { ...f, name: f.name || null, user_email: f.user_email || null }); setAdding(false); reload(); });
+  return (
+    <Card title="Senders the engine accepts" sub={ch.data?.email ? <>The claims inbox is <b className="mono">{ch.data.email}</b>. Mail or WhatsApp from anyone not listed here is held, not read.</> : undefined}
+      right={owner && <Btn sm kind="pri" icon="plus" onClick={() => setAdding(true)}>Add a sender</Btn>} flush>
+      <Err msg={b.err} />
+      <Table rows={senders} rowKey={(s: any) => s.id} cols={[{ k: 'channel', l: 'Channel' }, { k: 'address', l: 'Address', r: (s: any) => <span className="mono xs">{s.address}</span> },
+        { k: 'kind', l: 'Kind' }, { k: 'name', l: 'Name', r: (s: any) => s.name || '—' }, { k: 'active', l: '', r: (s: any) => <Pill tone={s.active ? 'ok' : 'mute'}>{s.active ? 'active' : 'off'}</Pill> },
+        { k: 'x', l: '', r: (s: any) => (owner && s.active ? <button className="lnk xs" onClick={() => window.confirm(`Stop accepting ${s.address}?`) && b.run(async () => { await call(`/senders/${s.id}`, { method: 'DELETE' }); reload(); })}>Remove</button> : null) }] as Col<any>[]}
+        empty={<Empty t="No senders registered">Add the desk’s mail address, the scanner, payers’ domains and staff WhatsApp numbers.</Empty>} />
+      {adding && <Modal title="Add a sender" onClose={() => setAdding(false)}
+        foot={<><Err msg={b.err} /><span className="grow" /><Btn onClick={() => setAdding(false)}>Cancel</Btn><Btn kind="pri" disabled={b.busy || !f.address} onClick={add}>Add</Btn></>}>
+        <div className="fgrid">
+          <Field l="Channel"><select className="inp" value={f.channel} onChange={(e) => setF({ ...f, channel: e.target.value })}><option value="email">Email</option><option value="whatsapp">WhatsApp</option></select></Field>
+          <Field l="Kind"><select className="inp" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}><option value="staff">Hospital staff</option><option value="scanner">Scanner</option><option value="payer">Payer or TPA</option></select></Field>
+          <Field l={f.channel === 'email' ? 'Address (or @domain.in for a whole domain)' : 'Phone with country code'}><Inp value={f.address} placeholder={f.channel === 'email' ? 'desk@hospital.in' : '+919812345678'} onChange={(e) => setF({ ...f, address: e.target.value })} /></Field>
+          <Field l="Name"><Inp value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
+          {f.kind === 'staff' && <Field l="Their Aeternix login (optional)" hint="So WhatsApp card actions are done in their name"><Inp value={f.user_email} onChange={(e) => setF({ ...f, user_email: e.target.value })} /></Field>}
+          {f.channel === 'email' && <label className="row gap8 sm"><input type="checkbox" checked={f.require_dkim} onChange={(e) => setF({ ...f, require_dkim: e.target.checked })} />Require a DKIM signature</label>}
+          {f.kind === 'staff' && <label className="row gap8 sm"><input type="checkbox" checked={f.receives_digest} onChange={(e) => setF({ ...f, receives_digest: e.target.checked })} />Gets the 7 pm digest</label>}
+        </div>
+      </Modal>}
+    </Card>
+  );
+}

@@ -2,7 +2,7 @@
  * every button calls the same endpoint the rest of the engine uses, so the rules (roles, sign-off, run mode) hold here too. */
 import React, { useState, type ReactNode } from 'react';
 import { supabase } from '../app/lib/api';
-import { People } from './actions';
+import { People, Senders } from './actions';
 import {
   Btn, Card, Empty, Err, G, Icon, Pill, Stat, Table, Tabs, Who, WHO, ENGINES, ENGINE, call, cls, dmy, humanEvent, pct, rs, useApp, useLoad, when, type Col,
 } from './ui';
@@ -362,7 +362,7 @@ function Bank() {
   return (
     <div className="stack">
       <Head title="Bank match" sub="Every credit in the bank statement matched to the claims it pays, so a claim is closed only when the money has actually arrived."
-        right={<label className="btn sm pri"><Icon n="upload" s={13} />Upload statement<input type="file" accept=".csv,.xls,.xlsx,.txt" hidden onChange={upload} /></label>} />
+        right={<><Btn sm disabled={!!a.busy} title="Demo data only: builds a statement from this hospital's settled claims" onClick={() => a.run('sample', () => post('/bank/sample-statement'))}>Use a sample statement</Btn><label className="btn sm pri"><Icon n="upload" s={13} />Upload statement<input type="file" accept=".csv,.xls,.xlsx,.txt" hidden onChange={upload} /></label></>} />
       <Err msg={a.err} />
       <div className="g4">
         <Stat l="Credits to match" v={G(S.unmatched_count)} s={rs(S.unmatched_amount)} tone={S.unmatched_count ? 'warn' : undefined} />
@@ -499,9 +499,7 @@ function Access() {
       <Card title="Roles" flush><Table rows={d.roles} cols={[{ k: 'role', l: 'Role', r: (r: any) => <div className="row gap8"><Who a={r.role === 'admin' ? 'owner' : r.role} s={22} />{WHO[r.role] || r.role}</div> },
         { k: 'can', l: 'Can', r: (r: any) => <span className="sm">{r.can}</span> }, { k: 'n', l: 'People', num: true }] as Col<any>[]} /></Card>
       <People people={d.people} reload={reload} />
-      <Card title="Senders the engine accepts" flush><Table rows={d.senders} cols={[{ k: 'channel', l: 'Channel' }, { k: 'address', l: 'Address', r: (s: any) => <span className="mono xs">{s.address}</span> },
-        { k: 'kind', l: 'Kind' }, { k: 'name', l: 'Name', r: (s: any) => s.name || '—' }, { k: 'active', l: '', r: (s: any) => <Pill tone={s.active ? 'ok' : 'mute'}>{s.active ? 'active' : 'off'}</Pill> }] as Col<any>[]}
-        empty={<Empty t="No senders registered" />} /></Card>
+      <Senders senders={d.senders} reload={reload} />
     </div>
   );
 }
