@@ -4,14 +4,53 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "redirects": [
-    { "source": "/live", "destination": "/", "permanent": true },
-    { "source": "/live/:path*", "destination": "/", "permanent": true }
+    {
+      "source": "/live",
+      "destination": "/",
+      "permanent": true
+    },
+    {
+      "source": "/live/:path*",
+      "destination": "/",
+      "permanent": true
+    }
   ],
   "rewrites": [
-    { "source": "/demo", "destination": "/demo/index.html" },
-    { "source": "/demo/:path*", "destination": "/demo/index.html" },
-    { "source": "/classic", "destination": "/classic/index.html" },
-    { "source": "/classic/:path*", "destination": "/classic/index.html" },
-    { "source": "/:path*", "destination": "/index.html" }
+    {
+      "source": "/app",
+      "destination": "/app/index.html"
+    },
+    {
+      "source": "/app/:path*",
+      "destination": "/app/index.html"
+    },
+    {
+      "source": "/console",
+      "destination": "/console/index.html"
+    },
+    {
+      "source": "/console/:path*",
+      "destination": "/console/index.html"
+    },
+    {
+      "source": "/demo",
+      "destination": "/demo/index.html"
+    },
+    {
+      "source": "/demo/:path*",
+      "destination": "/demo/index.html"
+    },
+    {
+      "source": "/classic",
+      "destination": "/classic/index.html"
+    },
+    {
+      "source": "/classic/:path*",
+      "destination": "/classic/index.html"
+    },
+    {
+      "source": "/:path*",
+      "destination": "/index.html"
+    }
   ]
 }
