@@ -38,6 +38,7 @@ from .card import router as card_router
 from .product import router as product_router
 from .product_screens import router as product_screens_router
 from .people import router as people_router
+from .product_drop import router as product_drop_router
 from . import alerts as _alerts  # noqa: F401  (job handlers)
 
 app = FastAPI(title="Aeternix Claims Engine", version="0.1.0")
@@ -84,6 +85,7 @@ app.include_router(card_router)
 app.include_router(product_router)
 app.include_router(product_screens_router)
 app.include_router(people_router)
+app.include_router(product_drop_router)
 
 
 @app.get("/health")

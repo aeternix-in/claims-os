@@ -13,3 +13,7 @@
 .fld{display:flex;flex-direction:column;gap:4px}.fgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 @media(max-width:600px){.fgrid{grid-template-columns:1fr}}
 .teamframe{width:100%;height:calc(100vh - 220px);min-height:520px;border:1px solid var(--line,#eee);border-radius:12px;background:#fff}
+.dropzone{display:flex;flex-direction:column;align-items:center;gap:4px;padding:26px 16px;border:2px dashed var(--line,#ccc);border-radius:12px;cursor:pointer;text-align:center}
+.dropzone.over,.dropzone:hover{border-color:var(--acc,#2a6);background:rgba(40,160,100,.05)}
+.inp.need{border-color:var(--warn,#c80)}.inp.bad-inp{border-color:var(--bad,#c33);background:rgba(200,50,50,.06)}
+.pagedrop{outline:2px dashed var(--acc,#2a6);outline-offset:6px;border-radius:12px}

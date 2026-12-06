@@ -28,7 +28,7 @@ print("owner pack keys:", list(O), "| top leakage:", [x["code"] for x in O["top_
 print("owner pack has no patient names:", "Ravi" not in json.dumps(O, default=str))
 csvt = c.get("/reports/claims.csv", headers=acc); print("claims.csv:", csvt.status_code, csvt.headers["content-type"], "|", csvt.text.splitlines()[0][:110])
 print("payers.csv rows:", len(c.get("/reports/payers.csv", headers=acc).text.splitlines()))
-cid = raw.execute("select id from cases where case_number='AX-2611-0001'").fetchone()["id"]
+cid = raw.execute("select id from cases where import_id is null order by created_at, case_number limit 1").fetchone()["id"]
 E = ok(c.get(f"/cases/{cid}/export", headers=acc))
 print("claim export:", E["schema"], "| docs", len(E["documents"]), "| confirmed fields", len(E["confirmed_fields"]), "| timeline", len(E["timeline"]))
 print("other hospital export ->", c.get(f"/cases/{cid}/export", headers=other).status_code, "| other hospital leakage total:", ok(c.get("/reports/leakage", headers=other))["hospital_leakage"])

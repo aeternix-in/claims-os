@@ -8,7 +8,7 @@ import { supabase } from '../app/lib/api';
 import type { Session } from '@supabase/supabase-js';
 import { Btn, Card, Col, Ctx, ENGINE, ENGINES, Empty, Err, G, Icon, NAV, Pill, Route, STATUSES, Stat, TONE, Table, Tabs, WHO, Who, call, cls, dmy, humanEvent, mins, parse, pct, rs, setHospital, useApp, useLoad, when } from './ui';
 import { Screens } from './screens';
-import { BillTab, ClaimActions, FieldActions, NewAdmission, Replies, TEAM_NAV, Team, isTeamRoute } from './actions';
+import { BillTab, ClaimActions, DropClaim, FieldActions, SignOff, NewAdmission, Replies, TEAM_NAV, Team, isTeamRoute } from './actions';
 
 // ------------------------------------------------------------------ Engine room
 function EngineRoom() {
@@ -110,6 +110,9 @@ function Needs() {
 function Claims({ arg }: { arg: string | null }) {
   const { openClaim, me } = useApp();
   const [admit, setAdmit] = useState(false);
+  const [dropped, setDropped] = useState<File[] | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const desk = ['desk', 'admin'].includes(me.role);
   const [scope, setScope] = useState<'live' | 'history'>('live');
   const { data, err } = useLoad<any>(() => call(`/product/claims?scope=${scope}`), [scope], 30000);
   const [status, setStatus] = useState(arg && [...STATUSES, 'Denied'].includes(arg) ? arg : '');
@@ -131,9 +134,11 @@ function Claims({ arg }: { arg: string | null }) {
     { k: 'at', l: 'Admitted', r: (c) => <span className="nowrap">{dmy(c.admitted_at)}</span>, sort: (c) => c.admitted_at },
   ];
   return (
-    <div className="stack">
-      <div className="ph"><div><h1>Claims</h1><p>Every cashless claim, where it stands, and what happens next.</p></div>
-        <div className="act">{['desk', 'admin'].includes(me.role) && <Btn kind="pri" icon="plus" onClick={() => setAdmit(true)}>New admission</Btn>}{admit && <NewAdmission onClose={() => setAdmit(false)} />}<div className="seg">{([['live', 'Live claims'], ['history', 'Imported history']] as const).map(([k, l]) => (
+    <div className={cls('stack', dragging && 'pagedrop')} onDragOver={(e) => { if (desk && !dropped && e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(true); } }}
+      onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }}
+      onDrop={(e) => { if (!desk || dropped) return; e.preventDefault(); setDragging(false); setDropped([...e.dataTransfer.files]); }}>
+      <div className="ph"><div><h1>Claims</h1><p>Every cashless claim, where it stands, and what happens next.{desk ? ' Drop a claim’s papers anywhere on this page to start one.' : ''}</p></div>
+        <div className="act">{desk && <Btn kind="pri" icon="upload" onClick={() => setDropped([])}>Drop a claim</Btn>}{desk && <Btn icon="plus" onClick={() => setAdmit(true)}>New admission</Btn>}{dropped && <DropClaim initial={dropped} onClose={() => setDropped(null)} />}{admit && <NewAdmission onClose={() => setAdmit(false)} />}<div className="seg">{([['live', 'Live claims'], ['history', 'Imported history']] as const).map(([k, l]) => (
           <button key={k} className={cls(scope === k && 'on')} onClick={() => { setScope(k); setStatus(''); }}>{l}</button>))}</div></div></div>
       <Card><StatusLine counts={data.statuses} pick={status} onPick={(s) => setStatus(status === s ? '' : s)} /></Card>
       <div className="row wrap gap8">
@@ -149,10 +154,11 @@ function Claims({ arg }: { arg: string | null }) {
 }
 
 // ------------------------------------------------------------------ one claim
-function ClaimView({ id }: { id: string }) {
-  const { go } = useApp();
+function ClaimView({ id, autoCheck }: { id: string; autoCheck?: boolean }) {
+  const { go, me } = useApp();
   const { data: c, err, reload } = useLoad<any>(() => call(`/product/claims/${id}`), [id], 20000);
   const [tab, setTab] = useState('log');
+  const [checkNow, setCheckNow] = useState(!!autoCheck);
   if (!c) return err ? <Card><Empty t="This claim can't be opened" action={<Btn onClick={() => go('claims')}>Back to claims</Btn>}>{err}</Empty></Card> : null;
   const verify = c.documents.reduce((a: number, d: any) => a + (d.fields || []).filter((f: any) => f.needs_review && !f.confirmed).length, 0);
   const openFlags = c.flags.filter((f: any) => f.status === 'open').length;
@@ -182,6 +188,7 @@ function ClaimView({ id }: { id: string }) {
         </div>
         <div className="stack">
           <ClaimActions c={c} reload={reload} />
+          {checkNow && <SignOff c={{ ...c, me_name: me.name }} onClose={() => setCheckNow(false)} done={reload} />}
           <Card title="Next step"><div className="row gap8"><Who a={c.next.who === 'none' ? 'engine' : c.next.who} /><div className="sm">{c.next.t}</div></div></Card>
           <Card title="Money">
             <dl className="kv">
@@ -325,7 +332,7 @@ function App({ me, signOut }: { me: any; signOut: () => void }) {
   const { data: room } = useLoad<any>(() => call('/product/engine-room'), [], 30000);
   const counts = room ? { needs: room.needs_total, ...Object.fromEntries(Object.entries(room.engines).map(([k, v]: any) => [k, v.waiting])) } : {};
   const { route, arg } = loc;
-  const page = route === 'engine' ? <EngineRoom /> : route === 'needs' ? <Needs /> : route === 'claims' ? <Claims arg={arg} /> : route === 'claim' && arg ? <ClaimView id={arg} /> : Screens[route] ? React.createElement(Screens[route]) : isTeamRoute(route) ? <Team route={route} />
+  const page = route === 'engine' ? <EngineRoom /> : route === 'needs' ? <Needs /> : route === 'claims' ? <Claims arg={arg} /> : route === 'claim' && arg ? <ClaimView id={arg.split('~')[0]} autoCheck={arg.endsWith('~check')} /> : Screens[route] ? React.createElement(Screens[route]) : isTeamRoute(route) ? <Team route={route} />
     : <Soon title={NAV.flatMap(([, i]) => i).find(([k]) => k === route)?.[1] || 'Engine room'} what={ENGINES.find((e) => e.id === route)?.job || ''} />;
   return (
     <Ctx.Provider value={{ go, openClaim, me, counts }}>

@@ -136,6 +136,10 @@ export function Upload({ c, onClose, done }: { c: any; onClose: () => void; done
 // ------------------------------------------------------------------ check and sign off
 export function SignOff({ c, onClose, done }: { c: any; onClose: () => void; done: () => void }) {
   const { data: r, err, reload } = useLoad<any>(() => call(`/cases/${c.id}/resolution`), [c.id], 0);
+  const [flags, setFlags] = useState<any[]>([]);
+  useEffect(() => { if (r) call(`/product/claims/${c.id}`).then((x) => setFlags(x.flags)).catch(() => {}); }, [r, c.id]);
+  const flagOf = (x: any) => flags.find((g: any) => g.rule_id === x.rule_id && g.status === 'open');
+  const accept = (x: any) => { const g = flagOf(x); const why = window.prompt(`Why file with this warning open?\n${x.title}`); if (g && why && why.trim().length >= 5) b.run(async () => { await post(`/flags/${g.id}/actions`, { action: 'accept_risk', reason: why.trim() }); reload(); done(); }); };
   const [pick, setPick] = useState<string[]>([]);
   const [risk, setRisk] = useState('');
   const b = useBusy();
@@ -145,7 +149,8 @@ export function SignOff({ c, onClose, done }: { c: any; onClose: () => void; don
   const Item = ({ x, who, children }: { x: any; who: string; children?: ReactNode }) => (
     <div className="item"><Pill tone={x.level === 'red' ? 'bad' : 'warn'}>{x.level === 'red' ? 'Block' : 'Warn'}</Pill>
       <div className="grow"><div className="sm ink">{x.title}</div>{x.fix && <div className="xs muted">Fix: {x.fix}</div>}<div className="xs faint">{who}</div></div>
-      {x.rupees_at_risk ? <span className="num sm">{rs(x.rupees_at_risk)}</span> : null}{children}</div>);
+      {x.rupees_at_risk ? <span className="num sm">{rs(x.rupees_at_risk)}</span> : null}{children}
+      {x.level !== 'red' && flagOf(x) && <Btn sm disabled={b.busy} onClick={() => accept(x)}>Accept risk</Btn>}</div>);
   return (
     <Modal wide title={`Check and sign off: ${({ preauth: "pre-auth", discharge: "final approval", claim: "claim file" } as any)[r?.stage] || ""}`} onClose={onClose}
       sub="The Scrubber checks this exact version. Safe fixes change no fact; everything else needs the person named. Sign-off is tied to this version: any change after it needs a new one."
@@ -154,14 +159,14 @@ export function SignOff({ c, onClose, done }: { c: any; onClose: () => void; don
         <Btn kind="pri" disabled={b.busy || !s || s.blocked || (!s.is_green && risk.trim().length < 10)} onClick={sign}>Sign off as {c.me_name}</Btn></>}>
       {!r ? <div className="muted sm">Running the checks…</div> : <div className="stack" style={{ gap: 12 }}>
         <div className="g4">
-          <div className="stat"><div className="l">Result</div><div className="v" style={{ fontSize: 20 }}>{s.blocked ? 'Blocked' : s.is_green ? 'Clean' : 'Risky'}</div></div>
+          <div className="stat"><div className="l">Result</div><div className="v" style={{ fontSize: 20 }}>{s.red ? 'Blocked' : s.blocked ? 'Warnings open' : s.is_green ? 'Clean' : 'Risky'}</div></div>
           <div className="stat"><div className="l">Red</div><div className="v num">{s.red}</div></div>
           <div className="stat"><div className="l">Query risk</div><div className="v num">{pct(s.query_risk)}</div><div className="s">Payer’s limit {pct(s.query_risk_threshold)}</div></div>
           <div className="stat"><div className="l">Signed off</div><div className="v" style={{ fontSize: 20 }}>{r.signoff_current ? 'This version' : r.signoff ? 'An older version' : 'Not yet'}</div></div>
         </div>
         {r.plan.fixable.length > 0 && <Card title="Safe fixes the engine can apply" flush><div className="list">{r.plan.fixable.map((x: any) => (
           <Item key={x.rule_id} x={x} who={x.fix_label}><input type="checkbox" checked={pick.includes(x.rule_id)} onChange={(e) => setPick(e.target.checked ? [...pick, x.rule_id] : pick.filter((p) => p !== x.rule_id))} /></Item>))}</div></Card>}
-        {r.plan.desk.length > 0 && <Card title="For the desk" sub="Add the missing paper (Add documents) or correct the value, then check again." flush><div className="list">{r.plan.desk.map((x: any) => <Item key={x.rule_id} x={x} who="Insurance desk" />)}</div></Card>}
+        {r.plan.desk.length > 0 && <Card title="For the desk" sub="Add the missing paper (Add documents) or correct the value, then check again. A warning can be accepted with a reason." flush><div className="list">{r.plan.desk.map((x: any) => <Item key={x.rule_id} x={x} who="Insurance desk" />)}</div></Card>}
         {r.plan.doctor.length > 0 && <Card title="For the doctor" flush><div className="list">{r.plan.doctor.map((x: any) => <Item key={x.rule_id} x={x} who="Treating doctor" />)}</div></Card>}
         {!r.plan.fixable.length && !r.plan.desk.length && !r.plan.doctor.length && <Empty t="Nothing open">The claim is clean on this version.</Empty>}
         {!s.blocked && !s.is_green && <Field l="Reason to file above the payer’s query-risk limit (kept with the sign-off)">
@@ -395,5 +400,90 @@ export function Senders({ senders, reload }: { senders: any[]; reload: () => voi
         </div>
       </Modal>}
     </Card>
+  );
+}
+
+// ------------------------------------------------------------------ drop a claim: the papers fill the claim
+const DROP_FIELDS: [string, string, string?][] = [['patient_name', 'Patient name'], ['policy_number', 'Policy number'], ['member_id', 'Member id'],
+  ['sum_insured', 'Sum insured (₹)', 'num'], ['provisional_dx', 'Diagnosis'], ['icd10', 'ICD-10'], ['treating_doctor', 'Treating doctor'],
+  ['room_category', 'Room'], ['dob', 'Date of birth', 'date'], ['bill_total', 'Bill total (₹)', 'num']];
+export function DropClaim({ initial, onClose }: { initial: File[]; onClose: () => void }) {
+  const { openClaim } = useApp();
+  const payers = useLoad<any[]>(() => call('/payers'), [], 0);
+  const [files, setFiles] = useState<File[]>(initial);
+  const [r, setR] = useState<any>(null);
+  const [f, setF] = useState<any>({});
+  const [stage, setStage] = useState('preauth');
+  const [step, setStep] = useState('');
+  const [over, setOver] = useState(false);
+  const b = useBusy();
+  const read = (fs: File[]) => b.run(async () => {
+    const pdfs = fs.filter((x) => x.name.toLowerCase().endsWith('.pdf'));
+    if (!pdfs.length) throw new Error('Drop PDF files: the discharge summary, the itemised bill and the policy.');
+    setFiles(pdfs); setStep('Reading the papers…');
+    const fd = new FormData(); pdfs.forEach((x) => fd.append('files', x));
+    const out = await post('/product/drop/read', fd);
+    setR(out); setF({ ...out.prefill }); setStage(out.suggested_stage === 'discharge' && out.demo ? 'discharge' : 'preauth'); setStep('');
+  });
+  useEffect(() => { if (initial.length) read(initial); }, []); // eslint-disable-line
+  const start = () => b.run(async () => {
+    setStep('Making the claim…');
+    const body: any = { ...f, stage, conflicts_seen: (r.conflicts || []).filter((x: any) => x.severity === 'red').map((x: any) => x.label) };
+    ['dob_from_age', 'uhid'].forEach((k) => delete body[k]);
+    Object.keys(body).forEach((k) => (body[k] === '' || body[k] == null) && delete body[k]);
+    ['sum_insured', 'bill_total', 'approved_preauth'].forEach((k) => body[k] != null && (body[k] = Number(body[k])));
+    const c = await post('/product/drop/start', body);
+    for (let i = 0; i < files.length; i++) {
+      setStep(`Adding paper ${i + 1} of ${files.length}…`);
+      const fd = new FormData(); fd.append('file', files[i]); await post(`/cases/${c.id}/documents`, fd);
+    }
+    setStep('Confirming what the papers agree on…');
+    await post(`/product/drop/${c.id}/confirm-agreed`);
+    onClose(); openClaim(c.id + '~check');
+  });
+  const reds = (r?.conflicts || []).filter((x: any) => x.severity === 'red');
+  const dups = r?.duplicates || [];
+  const ready = r && f.patient_name && f.payer_id && f.policy_number && !dups.length;
+  const drop = (e: React.DragEvent) => { e.preventDefault(); setOver(false); read([...e.dataTransfer.files]); };
+  return (
+    <Modal wide title="Drop a claim" sub="Drop the discharge summary, the itemised bill and the policy. The engine fills in the claim from what they say; check it, then start."
+      onClose={onClose}
+      foot={<><Err msg={b.err} /><span className="grow" />{step && <span className="xs muted">{step}</span>}<Btn onClick={onClose}>Cancel</Btn>
+        {r && <Btn kind="pri" disabled={b.busy || !ready} onClick={start}>{reds.length ? 'Start anyway, with the conflicts flagged' : 'Start the claim'}</Btn>}</>}>
+      <div className="stack" style={{ gap: 14 }}>
+        <label className={cls('dropzone', over && 'over')} onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={drop}>
+          <input type="file" multiple accept=".pdf" hidden onChange={(e) => read([...(e.target.files || [])])} />
+          <b>{files.length ? `${files.length} paper${files.length > 1 ? 's' : ''}: ${files.map((x) => x.name).join(', ')}` : 'Drop the PDFs here'}</b>
+          <span className="xs muted">{files.length ? 'Drop again to replace them' : 'or click to choose'}</span>
+        </label>
+        {r && <>
+          <div className="row wrap gap8">{r.papers.map((p: any) => <Pill key={p.filename} tone={p.has_text ? 'ok' : 'warn'} title={p.filename}>{p.doc_label} · {p.fields} values</Pill>)}</div>
+          {dups.length > 0 && <div className="note bad"><b>Already on another claim.</b> The same paper can't start a second claim.
+            {dups.map((x: any) => <div key={x.file} className="xs mt12">{x.file} is on {x.patient}’s claim {x.case_number}. <button className="lnk xs" onClick={() => { onClose(); openClaim(x.case_id); }}>Open that claim</button></div>)}
+            <div className="xs mt12">Remove that paper, or open the existing claim instead.</div></div>}
+          {reds.length > 0 && <div className="note bad"><b>The papers disagree.</b> Check before starting: this usually means a paper of another patient or a wrong policy.
+            {reds.map((x: any) => <div key={x.field} className="mt12"><b>{x.label}</b>{x.readings.map((g: any, i: number) => <div key={i} className="xs">“{g.value}” on the {g.doc.toLowerCase()} ({g.file}, page {g.page})</div>)}</div>)}</div>}
+          {(r.conflicts || []).filter((x: any) => x.severity !== 'red').map((x: any) => <div key={x.field + x.label} className="note"><b>{x.label}:</b> {x.readings.map((g: any) => `“${g.value}” (${g.doc})`).join(' vs ')}</div>)}
+          {f.bill_lines?.length > 0 && <div className="xs muted">{f.bill_lines.length} bill lines read from the itemised bill ({rs(f.bill_lines.reduce((a: number, l: any) => a + l.qty * l.rate, 0))}); they go into the claim’s Bill tab.</div>}
+          {f.room_rule && <div className="xs muted">Room rent limit read from the policy: {f.room_rule.roomPct}% of the sum insured per day.</div>}
+          <div className="fgrid">
+            <Field l="Payer" hint={r.payer ? `Matched from the papers: ${r.payer.name}${r.payer.via_tpa ? ` via ${r.payer.via_tpa}` : ''}` : 'Not found in the papers: choose'}>
+              <select className={cls('inp', !f.payer_id && 'need')} value={f.payer_id || ''} onChange={(e) => setF({ ...f, payer_id: e.target.value })}>
+                <option value="">Choose…</option>{(payers.data || []).map((p) => <option key={p.id} value={p.id}>{p.name}{p.via_tpa ? ` (via ${p.via_tpa})` : ''}</option>)}</select></Field>
+            <Field l="Sex"><select className="inp" value={f.sex || ''} onChange={(e) => setF({ ...f, sex: e.target.value })}><option value="">—</option><option value="F">Female</option><option value="M">Male</option><option value="O">Other</option></select></Field>
+            {DROP_FIELDS.map(([k, l, t]) => {
+              const src = r.fields[k === 'provisional_dx' ? 'diagnosis' : k === 'bill_total' ? 'total_amount' : k];
+              const bad = reds.some((x: any) => x.field === k);
+              return <Field key={k} l={l} hint={src ? `From the ${src.doc.toLowerCase()}, page ${src.page}` : k === 'dob' && f.dob_from_age ? 'Worked out from the age' : 'Not in the papers'}>
+                <Inp type={t === 'date' ? 'date' : 'text'} className={cls('inp', bad && 'bad-inp', !f[k] && ['patient_name', 'policy_number'].includes(k) && 'need')} value={f[k] ?? ''} onChange={(e) => setF({ ...f, [k]: e.target.value })} /></Field>;
+            })}
+          </div>
+          <Field l="Where is the patient?">
+            <div className="seg">{[['preauth', 'Being admitted: start at pre-auth'], ...(r.demo ? [['discharge', 'Going home: start at final approval (demo)']] : [])].map(([k, l]) => (
+              <button key={k} className={cls(stage === k && 'on')} onClick={() => setStage(k)}>{l}</button>))}</div></Field>
+          {stage === 'discharge' && <Field l="Pre-auth amount already approved (₹, optional)"><Inp inputMode="numeric" value={f.approved_preauth ?? ''} onChange={(e) => setF({ ...f, approved_preauth: e.target.value })} /></Field>}
+        </>}
+      </div>
+    </Modal>
   );
 }

@@ -394,6 +394,26 @@ Needs the Meta app with `WHATSAPP_*` in `engine/.env`, and the engine reachable 
 
 ---
 
+### L. Demo: drop a claim (desk, 5 min)
+The quickest way to show the engine. Make fresh demo papers first (each pack is a new made-up patient, so a pack
+can only be dropped once; make more for each demo):
+```bash
+cd engine && python scripts/demo_pack.py ~/axtest/demo 5
+```
+Each pack has a discharge summary, an itemised bill and a policy e-card. Pack 3 also has a lab report of another patient.
+1. **Claims → Drop a claim**, or drag a pack's PDFs anywhere onto the Claims page.
+   - [ ] Each paper shows what it is; the patient, payer, policy, diagnosis, ICD-10, doctor, sum insured, room rent
+     limit and bill lines are filled in, each with the paper and page it came from.
+   - [ ] With pack 3: a red box, "The papers disagree", naming the two patient names and where each was read.
+2. Choose **Going home: start at final approval (demo)** → **Start the claim**.
+   - [ ] The claim opens and **Check and sign off** opens by itself, with: non-medical items billed to the payer,
+     the room-rent proportionate cut in rupees, and the bill lines not adding up to the printed total.
+3. Tick the safe fix (moves non-medical items to the family's bill) → **Apply**. **Accept risk** on the rest, with a reason.
+   **Sign off** → **Request final approval**. Status: **Filed**.
+4. **Payer sent a query** → the Query screen; **Final approval received**, then on to settlement and the bank (script C).
+5. Drop the same pack again.
+   - [ ] "Already on another claim", with a link to it; no second claim is made.
+
 ## 7. What to check after each script
 
 - **Terminal 1 (engine):** no red `Traceback`. A `403` or `422` line for a refused action is fine.
