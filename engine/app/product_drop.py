@@ -85,7 +85,7 @@ def _norm_words(s: str) -> list[str]:
 
 
 BILL_CATS = [("nonpayable", r"toiletr|admission kit|registration|food|diet charge|attendant|telephone|laundry|cosmetic|baby food|gloves? box|mask box"),
-             ("icu", r"\bicu\b|iccu|critical care"), ("room", r"room|bed charge|ward|nursing"), ("ot", r"\bot\b|operation theat|theatre"),
+             ("icu", r"\bicu\b|iccu|critical care"), ("room", r"room|bed charge|ward"), ("ot", r"\bot\b|operation theat|theatre"),
              ("surgeon", r"surgeon|surgery fee"), ("anaesthesia", r"an(a)?esthe"), ("consult", r"consult|visit|doctor"),
              ("investigations", r"lab|investigat|radiolog|usg|x-?ray|ct |mri|pathology|scan"), ("pharmacy", r"pharma|medicine|drug"),
              ("consumables", r"consumable|disposable|surgical item"), ("implants", r"implant|stent|mesh|lens|prosthe"),
