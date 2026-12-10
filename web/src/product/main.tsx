@@ -309,10 +309,10 @@ function Soon({ title, what }: { title: string; what: string }) {
 }
 
 // ------------------------------------------------------------------ shell
-function Side({ route, counts, go, team }: { route: string; counts: Record<string, number>; go: (r: string) => void; team: boolean }) {
+function Side({ route, counts, go, team, open }: { route: string; counts: Record<string, number>; go: (r: string) => void; team: boolean; open: boolean }) {
   const on = (k: string) => k === route || (k === 'claims' && route === 'claim');
   return (
-    <aside className="side">
+    <aside className={cls('side', open && 'open')}>
       <div className="side-logo"><img src="/aeternix-wordmark.png" alt="Aeternix" /></div>
       <div className="side-prod">Claims Engine</div>
       <nav className="side-nav" aria-label="Sections">{[...NAV, ...(team ? [['Aeternix team', TEAM_NAV] as [string, [string, string, string][]]] : [])].map(([h, items]) => (
@@ -327,7 +327,8 @@ function Side({ route, counts, go, team }: { route: string; counts: Record<strin
 function App({ me, signOut }: { me: any; signOut: () => void }) {
   const [loc, setLoc] = useState<Route>(() => parse(window.location.hash));
   useEffect(() => { const f = () => setLoc(parse(window.location.hash)); window.addEventListener('hashchange', f); return () => window.removeEventListener('hashchange', f); }, []);
-  const go = useCallback((r: string) => { window.location.hash = r; window.scrollTo(0, 0); }, []);
+  const [menu, setMenu] = useState(false);
+  const go = useCallback((r: string) => { window.location.hash = r; window.scrollTo(0, 0); setMenu(false); }, []);
   const openClaim = useCallback((id: string) => go('claim-' + id), [go]);
   const { data: room } = useLoad<any>(() => call('/product/engine-room'), [], 30000);
   const counts = room ? { needs: room.needs_total, ...Object.fromEntries(Object.entries(room.engines).map(([k, v]: any) => [k, v.waiting])) } : {};
@@ -337,9 +338,11 @@ function App({ me, signOut }: { me: any; signOut: () => void }) {
   return (
     <Ctx.Provider value={{ go, openClaim, me, counts }}>
       <div className="app">
-        <Side route={route} counts={counts} go={go} team={!!me.staff_role || ['owner', 'admin'].includes(me.role)} />
+        <Side route={route} counts={counts} go={go} open={menu} team={!!me.staff_role || ['owner', 'admin'].includes(me.role)} />
+        <div className={cls('scrim', menu && 'open')} onClick={() => setMenu(false)} />
         <div className="main">
           <header className="topbar">
+            <button className="btn sm menubtn" aria-label="Menu" onClick={() => setMenu(!menu)}><Icon n="menu" s={16} />Menu</button>
             <span className="grow ell sm muted">{me.hospital?.name}</span>
             <span className="chip"><span className="dot" /><span>{new Date().toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })}</span></span>
             <span className="sm hide-sm">{me.name} · {WHO[me.role] || me.staff_role || me.role}</span>
