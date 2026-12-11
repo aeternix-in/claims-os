@@ -184,7 +184,7 @@ export function ClaimActions({ c, reload }: { c: any; reload: () => void }) {
   const canSign = ['desk', 'admin', 'owner'].includes(me.role) && c.run_mode === 'assist';
   const canUpload = ['desk', 'doctor', 'accounts', 'admin'].includes(me.role);
   const ev = (c.allowed_events || []) as string[];
-  const signed = c.status === 'Ready';
+  const signed = !!c.signed_current || c.status === 'Ready';
   const mod = open === 'upload' ? <Upload c={c} onClose={() => setOpen(null)} done={reload} />
     : open === 'details' ? <EditDetails c={c} onClose={() => setOpen(null)} done={reload} />
     : open === 'sign' ? <SignOff c={{ ...c, me_name: me.name }} onClose={() => setOpen(null)} done={reload} />
