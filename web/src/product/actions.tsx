@@ -196,7 +196,7 @@ export function ClaimActions({ c, reload }: { c: any; reload: () => void }) {
         {canSign && prep && <Btn kind={signed ? undefined : 'pri'} icon="check" onClick={() => setOpen('sign')}>{signed ? 'Signed off · check again' : 'Check and sign off'}</Btn>}
         {ev.map((e) => <Btn key={e} kind={MOVES[e]?.files && signed ? 'pri' : undefined} onClick={() => setOpen(e)}>{MOVES[e]?.l || e}</Btn>)}
         {canUpload && <Btn icon="upload" onClick={() => setOpen('upload')}>Add documents</Btn>}
-        {canUpload && <Btn icon="pen" onClick={() => setOpen('details')}>Edit claim details</Btn>}
+        {canUpload && me.role !== 'doctor' && <Btn icon="pen" onClick={() => setOpen('details')}>Edit claim details</Btn>}
       </div>
       {mod}
     </Card>

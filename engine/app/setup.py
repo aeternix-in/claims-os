@@ -118,7 +118,7 @@ class DetailsIn(BaseModel):
 
 @router.patch("/cases/{case_id}/details")
 def patch_details(case_id: str, body: DetailsIn, user: User = Depends(current_user)):
-    if user.role not in ("desk", "doctor", "accounts", "admin"):
+    if user.role not in ("desk", "accounts", "admin"):
         raise HTTPException(403, "Your role cannot edit case details")
     d = body.model_dump(exclude_unset=True)
     with tx() as c:

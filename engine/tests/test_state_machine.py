@@ -6,7 +6,7 @@ HAPPY_PATH = [
     ("start_preauth", "desk", {}),
     ("submit_preauth", "desk", {"estimate": 85000}),
     ("preauth_query", "desk", {"query_text": "Send USG report"}),
-    ("answer_preauth_query", "doctor", {"reply_text": "Attached"}),
+    ("answer_preauth_query", "desk", {"reply_text": "Attached"}),
     ("preauth_approved", "desk", {"approved_amount": 70000}),
     ("enhancement_approved", "desk", {"approved_amount": 90000}),
     ("advise_discharge", "doctor", {}),
