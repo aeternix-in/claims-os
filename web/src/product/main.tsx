@@ -329,13 +329,14 @@ function Soon({ title, what }: { title: string; what: string }) {
 
 // ------------------------------------------------------------------ shell
 function Side({ route, counts, go, team, open }: { route: string; counts: Record<string, number>; go: (r: string) => void; team: boolean; open: boolean }) {
+  const { me } = useApp();
   const on = (k: string) => k === route || (k === 'claims' && route === 'claim');
   return (
     <aside className={cls('side', open && 'open')}>
       <div className="side-logo"><img src="/aeternix-wordmark.png" alt="Aeternix" /></div>
       <div className="side-prod">Claims Engine</div>
       <nav className="side-nav" aria-label="Sections">{[...NAV, ...(team ? [['Aeternix team', TEAM_NAV] as [string, [string, string, string][]]] : [])].map(([h, items]) => (
-        <div key={h}><div className="side-h">{h}</div>{items.map(([k, l, ic]) => (
+        <div key={h}><div className="side-h">{h}</div>{items.filter(([k]) => !['gateway', 'audit', 'access'].includes(k) || ['owner', 'admin'].includes(me?.role)).map(([k, l, ic]) => (
           <a key={k} href={'#' + k} className={cls('nav', on(k) && 'on')} onClick={(e) => { e.preventDefault(); go(k); }}>
             {ic[0] === 'n' && ic.length === 2 ? <span className="navno">{ic[1]}</span> : <Icon n={ic} />}<span>{l}</span>
             {counts[k] ? <span className="cnt">{counts[k]}</span> : null}</a>))}</div>))}</nav>

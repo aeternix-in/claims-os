@@ -30,7 +30,8 @@ def test_product_endpoints(tmp_path):
         assert c.get("/product/needs", headers=h).status_code == 200
         for name in ("record", "scrubber", "resolution", "tracking", "audit", "access"):
             r = c.get(f"/product/screen/{name}", headers=h)
-            assert r.status_code == 200, (name, r.text)
+            want = 403 if who == "desk@demo.in" and name in ("audit", "access") else 200
+            assert r.status_code == want, (name, r.text)
         assert c.get("/product/screen/nope", headers=h).status_code == 404
         for scope in ("live", "history", "all"):
             r = c.get(f"/product/claims?scope={scope}", headers=h)

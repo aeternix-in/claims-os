@@ -137,6 +137,8 @@ SCREENS = {"record": record, "scrubber": scrubber, "resolution": resolution, "tr
 
 @router.get("/{name}")
 def screen(name: str, q: str = "", user: User = Depends(current_user)):
+    if name in ("audit", "access") and user.role not in ("owner", "admin"):
+        raise HTTPException(403, {"code": "role", "message": "Hospital admin only"})
     with tx() as c:
         if name == "audit":
             return audit(c, user.hospital_id, q)
