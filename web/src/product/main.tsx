@@ -73,9 +73,10 @@ function StatusLine({ counts, onPick, pick }: { counts: Record<string, number>; 
       <span className="num">{G(counts[s] || 0)}</span><b>{s}</b></button>))}</div>;
 }
 
-function NeedRow({ t }: { t: any }) {
+const TAB_FOR_ENGINE: Record<string, string> = { ingestion: 'ing', query: 'q', tracking: 'track', knowledge: 'know', resolution: 'res' };
+function NeedRow({ t, pick }: { t: any; pick?: (tab: string) => void }) {
   const { openClaim, go } = useApp();
-  const open = () => (t.case_id ? openClaim(t.case_id) : go(t.engine === 'knowledge' ? 'knowledge' : t.engine === 'tracking' ? 'bank' : 'needs'));
+  const open = () => (pick ? pick(TAB_FOR_ENGINE[t.engine] || 'res') : t.case_id ? openClaim(t.case_id) : go(t.engine === 'knowledge' ? 'knowledge' : t.engine === 'tracking' ? 'bank' : 'needs'));
   return (
     <div className="item click" onClick={open}>
       <Who a={t.role === 'owner' ? 'owner' : t.role} />
@@ -199,7 +200,7 @@ function ClaimView({ id, autoCheck }: { id: string; autoCheck?: boolean }) {
               {c.deductions.length > 0 && <><dt>Deducted</dt><dd className="num">{rs(c.deductions.reduce((a: number, d: any) => a + Number(d.amount), 0))}</dd></>}
             </dl>
           </Card>
-          <Card title="Waiting on this claim" flush>{c.needs.length ? <div className="list">{c.needs.map((t: any) => <NeedRow key={t.id} t={t} />)}</div>
+          <Card title="Waiting on this claim" flush>{c.needs.length ? <div className="list">{c.needs.map((t: any) => <NeedRow key={t.id} t={t} pick={(k) => { setTab(k); document.querySelector('.tabs')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }} />)}</div>
             : <Empty t="Nothing waiting" />}</Card>
         </div>
       </div>
