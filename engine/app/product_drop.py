@@ -44,7 +44,7 @@ EXTRA: dict[str, str] = {
 }
 ROOMS = {"general": "general", "twin": "twin", "semi": "twin", "private": "single", "single": "single", "deluxe": "deluxe", "icu": "icu"}
 # Values that must agree across papers; a disagreement is a red conflict the desk sees before anything is made.
-MUST_AGREE = ("patient_name", "policy_number", "admission_date", "uhid", "member_id")
+MUST_AGREE = ("patient_name", "policy_number", "admission_date", "uhid")
 LABEL = {"patient_name": "Patient name", "policy_number": "Policy number", "admission_date": "Date of admission",
          "discharge_date": "Date of discharge", "diagnosis": "Diagnosis", "icd10": "ICD-10", "treating_doctor": "Treating doctor",
          "total_amount": "Bill total", "room_rent_pct": "Room rent limit (% of sum insured)", "uhid": "UHID", "member_id": "Member id", "sum_insured": "Sum insured",
@@ -114,24 +114,47 @@ def bill_lines(text: str) -> list[dict]:
     return out
 
 
-def read_paper(data: bytes, filename: str) -> dict:
-    res = intake.read_document(data, "application/pdf", ocr=False)
+IMAGE_TYPES = {b"\x89PNG": "image/png", b"\xff\xd8\xff": "image/jpeg", b"II*\x00": "image/tiff", b"MM\x00*": "image/tiff"}
+
+
+def sniff(data: bytes) -> str | None:
+    if data.startswith(b"%PDF"):
+        return "application/pdf"
+    return next((m for sig, m in IMAGE_TYPES.items() if data.startswith(sig)), None)
+
+
+def read_paper(data: bytes, filename: str, mime: str = "application/pdf", hospital_id: str | None = None,
+               use_ai: bool = False) -> dict:
+    """Reads one paper. Text PDFs by their text; scans and photos by OCR; and, when an AI model is set up,
+    the AI reader as well (its values win where the text reader found nothing)."""
+    res = intake.read_document(data, mime, ocr=True)
     text = "\n".join(res.pages)
     dtype, _ = intake.classify(text)
     found: dict[str, dict] = {}
     for f in intake.extract_fields(res.pages):
-        found[f.name] = {"value": f.value, "page": f.page}
+        found[f.name] = {"value": f.value, "page": f.page, "by": "text"}
     for name, pat in EXTRA.items():
         if name in found:
             continue
         for pno, page in enumerate(res.pages, start=1):
             m = re.search(pat, page, re.IGNORECASE | re.MULTILINE)
             if m:
-                found[name] = {"value": next(g for g in m.groups() if g).strip().strip(".,;:"), "page": pno}
+                found[name] = {"value": next(g for g in m.groups() if g).strip().strip(".,;:"), "page": pno, "by": "text"}
                 break
+    ai_status = None
+    scanned = res.method != "pdf-text" or len(text.strip()) < 40
+    if use_ai and (scanned or len(found) < 3):
+        from . import reader
+        merged, ai_status, ai_type = reader.read_fields(res, data, mime, hospital_id=hospital_id)
+        for m in merged:
+            if m.value and (scanned or m.name not in found):
+                found[m.name] = {"value": str(m.value), "page": m.page or 1, "by": "ai"}
+        if dtype == "other" and ai_type:
+            dtype = ai_type
     return {"filename": filename, "doc_type": dtype, "doc_label": intake.DOC_TYPES.get(dtype, dtype),
             "pages": len(res.pages), "has_text": bool(text.strip()), "fields": found, "text": text,
-            "sha256": intake.sha256(data), "bill_lines": bill_lines(text) if dtype == "bill" else []}
+            "read_by": ("AI" if ai_status and ai_status.startswith("ok") else "OCR" if scanned else "text"),
+            "ai_status": ai_status, "sha256": intake.sha256(data), "bill_lines": bill_lines(text) if dtype == "bill" else []}
 
 
 def match_payer(payers: list[dict], texts: list[str]) -> dict | None:
@@ -164,9 +187,10 @@ async def read(files: list[UploadFile] = File(...), user: User = Depends(current
         data = await f.read()
         if len(data) > MAX_BYTES:
             raise HTTPException(413, f"{f.filename} is over 20 MB")
-        if not data.startswith(b"%PDF"):
-            raise HTTPException(415, f"{f.filename} is not a PDF")
-        papers.append(read_paper(data, f.filename or "paper.pdf"))
+        mime = sniff(data)
+        if not mime:
+            raise HTTPException(415, f"{f.filename} is not a PDF or a photo (PNG, JPEG, TIFF)")
+        papers.append(read_paper(data, f.filename or "paper", mime, user.hospital_id, use_ai=_ai_on()))
     with tx() as c:
         payers = c.execute("select id, name, via_tpa from payers where hospital_id=%s",
                            (user.hospital_id,)).fetchall()
@@ -185,7 +209,7 @@ async def read(files: list[UploadFile] = File(...), user: User = Depends(current
                 fields[name] = {**src, "label": LABEL.get(name, name), "others": []}
             elif not _same(name, fields[name]["value"], v["value"]):
                 fields[name]["others"].append(src)
-    for name in MUST_AGREE + ("diagnosis", "treating_doctor"):
+    for name in MUST_AGREE + ("diagnosis", "treating_doctor", "member_id"):
         f = fields.get(name)
         if f and f["others"]:
             conflicts.append({"field": name, "label": f["label"], "severity": "red" if name in MUST_AGREE else "amber",
@@ -193,10 +217,11 @@ async def read(files: list[UploadFile] = File(...), user: User = Depends(current
     duplicates = [{"file": p["filename"], "case_id": str(dups[p["sha256"]]["case_id"]), "case_number": dups[p["sha256"]]["case_number"],
                    "patient": dups[p["sha256"]]["full_name"]} for p in papers if p["sha256"] in dups]
     for p in papers:
-        if not p["has_text"]:
+        if not p["fields"]:
+            why = ("the AI reader failed: " + p["ai_status"]) if p["ai_status"] and p["ai_status"].startswith("error") else \
+                  "nothing readable found (a blurred or unclear scan?)" if p["read_by"] != "text" else "no claim details found in it"
             conflicts.append({"field": "file", "label": p["filename"], "severity": "amber",
-                              "readings": [{"value": "No text layer: a scan or photo. It will be read after the claim is made.",
-                                            "file": p["filename"], "doc": p["doc_label"], "page": 1}]})
+                              "readings": [{"value": why, "file": p["filename"], "doc": p["doc_label"], "page": 1}]})
 
     def val(n):
         return fields[n]["value"] if n in fields else None
@@ -223,9 +248,13 @@ async def read(files: list[UploadFile] = File(...), user: User = Depends(current
     has = {p["doc_type"] for p in papers}
     stage = "discharge" if ("discharge_summary" in has or "bill" in has) else "preauth"
     prefill["bill_lines"] = [ln for p in papers for ln in p["bill_lines"]]
-    return {"papers": [{k: p[k] for k in ("filename", "doc_type", "doc_label", "pages", "has_text")} | {"fields": len(p["fields"])} for p in papers],
+    return {"papers": [{k: p[k] for k in ("filename", "doc_type", "doc_label", "pages", "has_text", "read_by", "ai_status")} | {"fields": len(p["fields"])} for p in papers],
             "fields": fields, "prefill": prefill, "payer": payer, "conflicts": conflicts, "missing": missing, "duplicates": duplicates,
             "suggested_stage": stage, "demo": bool(get_settings_demo())}
+
+
+def _ai_on() -> bool:
+    return (get_settings().model_provider or "fake") != "fake"
 
 
 def get_settings_demo() -> bool:

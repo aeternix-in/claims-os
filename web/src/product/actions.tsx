@@ -418,8 +418,8 @@ export function DropClaim({ initial, onClose }: { initial: File[]; onClose: () =
   const [over, setOver] = useState(false);
   const b = useBusy();
   const read = (fs: File[]) => b.run(async () => {
-    const pdfs = fs.filter((x) => x.name.toLowerCase().endsWith('.pdf'));
-    if (!pdfs.length) throw new Error('Drop PDF files: the discharge summary, the itemised bill and the policy.');
+    const pdfs = fs.filter((x) => /\.(pdf|png|jpe?g|tiff?)$/i.test(x.name));
+    if (!pdfs.length) throw new Error('Drop the papers as PDFs or photos (JPEG, PNG): the discharge summary, the itemised bill and the policy.');
     setFiles(pdfs); setStep('Reading the papers…');
     const fd = new FormData(); pdfs.forEach((x) => fd.append('files', x));
     const out = await post('/product/drop/read', fd);
@@ -446,18 +446,18 @@ export function DropClaim({ initial, onClose }: { initial: File[]; onClose: () =
   const ready = r && f.patient_name && f.payer_id && f.policy_number && !dups.length;
   const drop = (e: React.DragEvent) => { e.preventDefault(); setOver(false); read([...e.dataTransfer.files]); };
   return (
-    <Modal wide title="Drop a claim" sub="Drop the discharge summary, the itemised bill and the policy. The engine fills in the claim from what they say; check it, then start."
+    <Modal wide title="Drop a claim" sub="Drop the discharge summary, the itemised bill and the policy, as PDFs, scans or phone photos. The engine fills in the claim from what they say; check it, then start."
       onClose={onClose}
       foot={<><Err msg={b.err} /><span className="grow" />{step && <span className="xs muted">{step}</span>}<Btn onClick={onClose}>Cancel</Btn>
         {r && <Btn kind="pri" disabled={b.busy || !ready} onClick={start}>{reds.length ? 'Start anyway, with the conflicts flagged' : 'Start the claim'}</Btn>}</>}>
       <div className="stack" style={{ gap: 14 }}>
         <label className={cls('dropzone', over && 'over')} onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={drop}>
-          <input type="file" multiple accept=".pdf" hidden onChange={(e) => read([...(e.target.files || [])])} />
-          <b>{files.length ? `${files.length} paper${files.length > 1 ? 's' : ''}: ${files.map((x) => x.name).join(', ')}` : 'Drop the PDFs here'}</b>
+          <input type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,image/*" hidden onChange={(e) => read([...(e.target.files || [])])} />
+          <b>{files.length ? `${files.length} paper${files.length > 1 ? 's' : ''}: ${files.map((x) => x.name).join(', ')}` : 'Drop the PDFs or photos here'}</b>
           <span className="xs muted">{files.length ? 'Drop again to replace them' : 'or click to choose'}</span>
         </label>
         {r && <>
-          <div className="row wrap gap8">{r.papers.map((p: any) => <Pill key={p.filename} tone={p.has_text ? 'ok' : 'warn'} title={p.filename}>{p.doc_label} · {p.fields} values</Pill>)}</div>
+          <div className="row wrap gap8">{r.papers.map((p: any) => <Pill key={p.filename} tone={p.fields ? 'ok' : 'warn'} title={`${p.filename}${p.ai_status ? ' · AI: ' + p.ai_status : ''}`}>{p.doc_label} · {p.fields} values · read by {p.read_by}</Pill>)}</div>
           {dups.length > 0 && <div className="note bad"><b>Already on another claim.</b> The same paper can't start a second claim.
             {dups.map((x: any) => <div key={x.file} className="xs mt12">{x.file} is on {x.patient}’s claim {x.case_number}. <button className="lnk xs" onClick={() => { onClose(); openClaim(x.case_id); }}>Open that claim</button></div>)}
             <div className="xs mt12">Remove that paper, or open the existing claim instead.</div></div>}
