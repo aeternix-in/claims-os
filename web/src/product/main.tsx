@@ -166,7 +166,7 @@ function ClaimView({ id, autoCheck }: { id: string; autoCheck?: boolean }) {
   const age = c.dob ? Math.floor((Date.now() - new Date(c.dob).getTime()) / 3.15576e10) : null;
   const T: Record<string, ReactNode> = {
     log: <EngineLog c={c} />, ing: <TabIngestion c={c} reload={reload} />, rec: <TabRecord c={c} />, scrub: <TabScrubber c={c} />,
-    res: <TabResolution c={c} />, track: <TabTracking c={c} />, q: <div className="stack"><Replies c={c} reload={reload} /><TabQuery c={c} /></div>, bill: <BillTab c={c} reload={reload} />, know: <TabKnowledge c={c} />,
+    res: <TabResolution c={c} />, track: <TabTracking c={c} />, q: <div className="stack"><TabQuery c={c} reload={reload} /><Replies c={c} reload={reload} /></div>, bill: <BillTab c={c} reload={reload} />, know: <TabKnowledge c={c} />,
   };
   return (
     <div className="stack">
@@ -281,9 +281,27 @@ function TabTracking({ c }: { c: any }) {
   </div>;
 }
 
-function TabQuery({ c }: { c: any }) {
+function DraftButton({ c, q, reload }: { c: any; q: any; reload: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const has = c.replies.some((r: any) => r.query_ref === q.id);
+  const go = async () => {
+    setBusy(true); setErr('');
+    try { await call(`/cases/${c.id}/queries/${q.id}/draft`, { method: 'POST' }); reload(); } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  };
+  return <div className="row gap8">{busy ? <span className="xs muted">The AI is reading the papers and drafting… (up to a minute)</span>
+    : <Btn sm kind={has ? undefined : 'pri'} icon="spark" onClick={go}>{has ? 'Draft again' : 'Draft reply with AI'}</Btn>}{err && <span className="xs bad">{err}</span>}</div>;
+}
+
+function TabQuery({ c, reload }: { c: any; reload: () => void }) {
   return <div className="stack">
-    <Card title="Queries from the payer" flush><Table cols={[{ k: 'r', l: 'Round', num: true, r: (q: any) => q.round_no }, { k: 'text', l: 'Ask', r: (q: any) => <span className="sm">{q.text}</span> },
+    <Card title="From the payer" sub="Each query the payer sent. The Query engine splits it into its asks and drafts a reply from the claim's papers, every sentence citing its page; a person signs before it goes." flush>
+      <Table rows={c.payer_queries || []} rowKey={(q: any) => q.id} cols={[
+        { k: 'text', l: 'Query', r: (q: any) => <span className="sm">{q.query_text}</span> },
+        { k: 'at', l: 'Received', r: (q: any) => dmy(q.received_at) },
+        { k: 'act', l: '', r: (q: any) => <DraftButton c={c} q={q} reload={reload} /> },
+      ] as Col<any>[]} empty={<Empty t="No queries">Record one with “Payer sent a query” on the right.</Empty>} /></Card>
+    <Card title="The query, split into asks" flush><Table cols={[{ k: 'r', l: 'Round', num: true, r: (q: any) => q.round_no }, { k: 'text', l: 'Ask', r: (q: any) => <span className="sm">{q.text}</span> },
       { k: 'label', l: 'Kind', r: (q: any) => (q.label || '').replace(/_/g, ' ') }, { k: 'status', l: 'Status', r: (q: any) => <Pill tone={q.status === 'answered' ? 'ok' : 'warn'}>{q.status}</Pill> }] as Col<any>[]}
       rows={c.queries} empty={<Empty t="No queries">A query, if the payer sends one, is split into asks here.</Empty>} /></Card>
     {c.replies.length > 0 && <Card title="Replies" flush><Table cols={[{ k: 'v', l: 'Draft', num: true, r: (r: any) => r.draft_version }, { k: 'subject', l: 'Subject' },

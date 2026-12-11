@@ -288,6 +288,8 @@ def claim(case_id: str, user: User = Depends(current_user)):
         x["payments"] = q("select amount, tds, utr, match_method, status, created_at from payments where case_id=%(c)s")
         x["queries"] = q("""select query_ref, round_no, ask_no, text, label, status, created_at from query_asks where case_id=%(c)s
                             order by round_no, ask_no""")
+        x["payer_queries"] = q("""select id, stage::text stage, query_text, status::text status, received_at from queries
+                                  where case_id=%(c)s order by received_at desc""")
         x["replies"] = q("""select id, body, signoff_role, query_ref, round_no, draft_version, subject, signed_name, signed_at, sent_at, outcome, created_at
                             from query_replies where case_id=%(c)s order by created_at desc""")
         x["outcome"] = c.execute("select * from claim_outcomes where case_id=%s", (case_id,)).fetchone()
