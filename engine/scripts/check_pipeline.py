@@ -162,7 +162,14 @@ def main() -> int:
         L = tracking.read_letter("Dear Sir/Madam, your claim CLM88213 for Kavita Joshi has been processed. Claimed Rs 54,000. "
                                  "We have approved Rs 49,500 after review. Rs 4,500 disallowed towards attendant charges. "
                                  "Payment sent by NEFT, UTR SBIN226112345.", hospital_id=user.hospital_id)
-        return L.get("reader") == "model", f"read by {L.get('reader')}; claimed={L.get('claimed')} settled={L.get('settled')} utr={L.get('utr')}"
+        why = ""
+        if L.get("reader") != "model":   # the reader falls back to the rules quietly; ask the model directly to show why
+            try:
+                gw.call("read_settlement_letter", "Claim CLM1. Claimed Rs 100. Approved Rs 90.", schema=tracking.LETTER_SCHEMA)
+                why = "; the model answered when asked directly, but its numbers didn't add up"
+            except gw.GatewayError as e:
+                why = f"; model error: {e.code}: {str(e)[:150]}"
+        return L.get("reader") == "model", f"read by {L.get('reader')}; claimed={L.get('claimed')} settled={L.get('settled')} utr={L.get('utr')}{why}"
 
     print()
     bad = [r for r in RESULTS if r[2] != "ok"]

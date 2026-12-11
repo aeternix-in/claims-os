@@ -166,6 +166,23 @@ class GeminiProvider:
             return r.json()
         raise GatewayError("provider_error", "retries exhausted")
 
+    @staticmethod
+    def gemini_schema(node):
+        """JSON Schema as Gemini accepts it: a type list with "null" (["number", "null"]) becomes the type plus
+        "nullable": true. Gemini refuses the list form outright."""
+        if isinstance(node, list):
+            return [GeminiProvider.gemini_schema(x) for x in node]
+        if not isinstance(node, dict):
+            return node
+        out = {k: GeminiProvider.gemini_schema(v) for k, v in node.items()}
+        t = out.get("type")
+        if isinstance(t, list):
+            rest = [x for x in t if x != "null"]
+            out["type"] = rest[0] if len(rest) == 1 else "string"
+            if "null" in t:
+                out["nullable"] = True
+        return out
+
     def generate(self, model, purpose, prompt, images, schema, system):
         parts: list[dict] = [{"text": prompt}]
         parts += [{"inline_data": {"mime_type": im.mime, "data": base64.b64encode(im.data).decode()}} for im in images]
@@ -175,7 +192,7 @@ class GeminiProvider:
             body["systemInstruction"] = {"parts": [{"text": system}]}
         if schema:
             body["generationConfig"]["responseMimeType"] = "application/json"
-            body["generationConfig"]["responseSchema"] = schema
+            body["generationConfig"]["responseSchema"] = self.gemini_schema(schema)
         j = self._post(f"models/{model}:generateContent", body)
         cands = j.get("candidates") or []
         if not cands:
