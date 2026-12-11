@@ -2,6 +2,7 @@
 
     cd ~/claims-os/engine && ../.venv/bin/python scripts/check_pipeline.py          # models from engine/.env
     cd ~/claims-os/engine && ../.venv/bin/python scripts/check_pipeline.py --lite   # every tier on gemini-3.5-flash-lite
+    add --fresh to make every input new, so no answer can come from the gateway's cache
 
 Small, made-up inputs, so it costs very little. What it touches:
   - reads a made-up discharge summary picture (nothing stored),
@@ -30,6 +31,8 @@ from app.config import get_settings  # noqa: E402
 from app.db import tx  # noqa: E402
 
 RESULTS: list[tuple[str, str, str, str]] = []   # (engine, job, verdict, detail)
+# --fresh: a unique tag in every input, so no answer can come from the gateway's cache of earlier answers
+TAG = f" (check {int(time.time())})" if "--fresh" in sys.argv else ""
 
 
 def check(engine: str, job: str):
@@ -63,7 +66,7 @@ def picture() -> bytes:
         f = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 22)
     except OSError:
         f = ImageFont.load_default()
-    lines = ["DISCHARGE SUMMARY", "Patient Name: Kavita Joshi", "Age: 47 years   Sex: Female", "UHID: UH559201",
+    lines = ["DISCHARGE SUMMARY" + TAG, "Patient Name: Kavita Joshi", "Age: 47 years   Sex: Female", "UHID: UH559201",
              "Date of Admission: 02/12/2026", "Date of Discharge: 05/12/2026", "Final Diagnosis: Acute cholecystitis",
              "ICD-10: K81.0", "Treating Doctor: Dr. S. Rao"]
     for i, ln in enumerate(lines):
@@ -93,6 +96,8 @@ def main() -> int:
                             and exists (select 1 from document_pages p join documents d on d.id=p.document_id
                                         where d.case_id=cs.id and length(p.text) > 50)
                             order by cs.created_at desc limit 1""", (user.hospital_id,)).fetchone()
+    if TAG:
+        print("Fresh run: every input is new, so every answer comes from the model, not the cache.\n")
     print(f"Acting as {user.full_name} ({user.role}); demo claim for steps 2 and 3: "
           f"{case['case_number'] if case else 'none with readable papers'}\n")
 
@@ -125,7 +130,7 @@ def main() -> int:
         ref, t0 = f"AI-CHECK-{int(time.time())}", time.time()
         try:
             out = query_engine.draft(case_id=str(case["id"]), query_ref=ref,
-                                     query_text="Please share the ultrasound report and explain why surgery was needed.", user=user)
+                                     query_text="Please share the ultrasound report and explain why surgery was needed." + TAG, user=user)
             body = (out.get("body") or "") if isinstance(out, dict) else ""
             return bool(body), f"{calls_since(t0, ('split_query', 'index_reply', 'draft_reply', 'check_draft'))}; draft {len(body)} chars"
         finally:
@@ -137,7 +142,7 @@ def main() -> int:
     @check("6 Query", "check a draft against its source (check_draft)")
     def _():
         from app import query_engine
-        items = [{"i": 1, "sentence": "The ultrasound showed gallstones.", "source": "USG ABDOMEN: Multiple calculi in the gallbladder."},
+        items = [{"i": 1, "sentence": "The ultrasound showed gallstones." + TAG, "source": "USG ABDOMEN: Multiple calculi in the gallbladder."},
                  {"i": 2, "sentence": "The patient had a fracture.", "source": "USG ABDOMEN: Multiple calculi in the gallbladder."}]
         r = gw.call("check_draft", __import__("json").dumps(items), schema=query_engine.CHECK_SCHEMA, hospital_id=user.hospital_id)
         got = {x["i"]: x["supported"] for x in (r.data or {}).get("results") or []}
@@ -145,14 +150,14 @@ def main() -> int:
 
     @check("7 Knowledge", "index a sent reply (index_reply embedding)")
     def _():
-        r = gw.call("index_reply", "The ultrasound report is enclosed; it shows gallstones.", hospital_id=user.hospital_id)
+        r = gw.call("index_reply", "The ultrasound report is enclosed; it shows gallstones." + TAG, hospital_id=user.hospital_id)
         return bool(r.embedding), f"vector of {len(r.embedding or [])}"
 
     # 4. Tracking: a deduction reason no rule recognises, mapped by the AI
     @check("5 Tracking", "map a deduction reason (map_deduction_reason)")
     def _():
         from app import tracking
-        code, how = tracking.reason_code("Bedside assistance for night attendant disallowed by the medical officer")
+        code, how = tracking.reason_code("Bedside assistance for night attendant disallowed by the medical officer" + TAG)
         return how == "model", f"code={code}; by {how}"
 
     # 5. Tracking: a settlement letter the rules can't read, read by the AI
@@ -161,7 +166,7 @@ def main() -> int:
         from app import tracking
         L = tracking.read_letter("Dear Sir/Madam, your claim CLM88213 for Kavita Joshi has been processed. Claimed Rs 54,000. "
                                  "We have approved Rs 49,500 after review. Rs 4,500 disallowed towards attendant charges. "
-                                 "Payment sent by NEFT, UTR SBIN226112345.", hospital_id=user.hospital_id)
+                                 "Payment sent by NEFT, UTR SBIN226112345." + TAG, hospital_id=user.hospital_id)
         why = ""
         if L.get("reader") != "model":   # the reader falls back to the rules quietly; ask the model directly to show why
             try:
